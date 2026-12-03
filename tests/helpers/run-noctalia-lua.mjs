@@ -196,6 +196,7 @@ _G._test_host = {
   toggledPanels = {},
   bar = { glyph = nil, text = nil, tooltip = nil },
   panel = { lastTree = nil, wantsSecondTicks = false },
+  desktopWidget = { lastTree = nil, wantsSecondTicks = false, renderCount = 0 },
 }
 
 _G.noctalia = {
@@ -265,6 +266,14 @@ _G.panel = {
   render = function(tree) _G._test_host.panel.lastTree = tree end,
   setWantsSecondTicks = function(b) _G._test_host.panel.wantsSecondTicks = b end,
   close = function() _G._test_host.panel.closed = true end,
+}
+
+_G.desktopWidget = {
+  render = function(tree)
+    _G._test_host.desktopWidget.lastTree = tree
+    _G._test_host.desktopWidget.renderCount = _G._test_host.desktopWidget.renderCount + 1
+  end,
+  setWantsSecondTicks = function(b) _G._test_host.desktopWidget.wantsSecondTicks = b end,
 }
 
 local function mkNode(kind)

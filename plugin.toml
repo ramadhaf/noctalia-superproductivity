@@ -60,3 +60,10 @@ id = "panel"
 entry = "panel.luau"
 width = 480
 height = 600
+
+# Passive read-only desktop sticky note showing Today's active & queued tasks on the wallpaper
+[[desktop_widget]]
+id = "sticky_note"
+name = "Super Productivity Sticky Note"
+description = "Read-only wallpaper sticky note showing today's active task timer and queued tasks."
+entry = "desktop_widget.luau"

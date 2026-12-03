@@ -6,6 +6,7 @@ Workday cockpit Noctalia v5 Luau plugin (`plugin_api = 47`, verified on Noctalia
 
 - **Headless Sync Service (`service.luau`)**: Polls `/health`, `/task-control/current`, `/tasks?includeDone=true`, and `/tags`, auto-reads `$XDG_CONFIG_HOME/superProductivity/local-rest-api-token` (or uses `secret = true` `api_token` setting), enforces loopback-HTTP / remote-HTTPS Bearer token safety, and publishes single-pass Today/Yesterday snapshots over `noctalia.state`.
 - **Bar Widget (`widget.luau`)**: Shows the active task title + live elapsed clock (or today's queued count and logged total). Left-click toggles the panel; middle-click refreshes.
+- **Desktop Sticky Note (`desktop_widget.luau`)**: Passive, read-only wallpaper widget (`[[desktop_widget]]`, `id = "sticky_note"`) showing Today's header + logged total, highlighted active task with live ticking clock, and up to 8 queued tasks (with `OVERDUE` indicators and `+N more` overflow), synced continuously in the background via `service.luau`.
 - **Workday Cockpit Panel (`panel.luau`, `480×600`)**:
   - Highlighted Active Focus Banner with live clock, estimate readout, `ui.progress` bar, and compact Stop button.
   - Today/Yesterday & Queued/Done views (overdue rollover, subtask deduplication, active-first sorting) with live Logged/Left totals.
@@ -68,4 +69,4 @@ noctalia plugins lint .
 
 1. **`PATCH` support in `noctalia.http`**: `lib/api.luau` uses `method = "PATCH"` for `PATCH /tasks/:id` (`setTaskDone`). Verify toggling Done/Reopen works against Super Productivity.
 2. **Inline function callbacks on `ui.button`**: `panel.luau` passes closures to `onClick` on dynamic task-row buttons (`buildTaskRow`). Official docs confirm `onClick` accepts a callback function or global function name; verify closures survive re-renders on v5.6.0.
-3. **Bar widget glyph names**: `widget.luau` uses Tabler glyph names `"clock"`, `"clock-off"`, `"player-play"`, and `"checklist"` (`/usr/share/noctalia/assets/fonts/tabler.json`).
+3. **Bar widget & desktop sticky note glyph names**: `widget.luau` uses Tabler glyph names `"clock"`, `"clock-off"`, `"player-play"`, and `"checklist"`; `desktop_widget.luau` uses `"pin"`, `"circle"`, `"player-play"`, and `"clock-off"` (`/usr/share/noctalia/assets/fonts/tabler.json`).

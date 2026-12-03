@@ -1,0 +1,10 @@
+{
+  "settings.api_url.label": "Super Productivity API URL",
+  "settings.api_url.description": "Base URL of the local Super Productivity REST API (default: http://127.0.0.1:3876).",
+  "settings.api_token.label": "API Token (optional)",
+  "settings.api_token.description": "Leave empty to auto-read $XDG_CONFIG_HOME/superProductivity/local-rest-api-token.",
+  "settings.poll_active_sec.label": "Active poll interval (seconds)",
+  "settings.poll_active_sec.description": "How often to poll Super Productivity while a task timer is running.",
+  "settings.poll_idle_sec.label": "Idle poll interval (seconds)",
+  "settings.poll_idle_sec.description": "How often to poll Super Productivity when no task timer is running."
+}

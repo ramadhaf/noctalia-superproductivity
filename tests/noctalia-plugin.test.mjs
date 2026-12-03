@@ -1,0 +1,928 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { spawnSync } from "node:child_process";
+import { runNoctaliaLua } from "./helpers/run-noctalia-lua.mjs";
+
+const NOCTALIA_DIR = path.resolve(process.cwd());
+const MANIFEST_PATH = path.join(NOCTALIA_DIR, "plugin.toml");
+const TRANSLATIONS_PATH = path.join(NOCTALIA_DIR, "translations/en.json");
+const NOCTALIA_BIN = "/usr/bin/noctalia";
+
+const IGNORED_DIRS = new Set([".git", "node_modules", "tests", "spec"]);
+
+function listLuauFiles(dir) {
+  const out = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (entry.isDirectory()) {
+      if (IGNORED_DIRS.has(entry.name)) continue;
+      out.push(...listLuauFiles(path.join(dir, entry.name)));
+    } else if (entry.name.endsWith(".luau") && !entry.name.endsWith(".d.luau")) {
+      out.push(path.join(dir, entry.name));
+    }
+  }
+  return out;
+}
+
+test("Noctalia v5 plugin: plugin.toml declares required metadata, plugin_api >= 31, and valid entry files", () => {
+  assert.ok(fs.existsSync(MANIFEST_PATH), "plugin.toml must exist");
+  const toml = fs.readFileSync(MANIFEST_PATH, "utf8");
+
+  assert.match(toml, /^id\s*=\s*"[^/]+\/[^"]+"/m, "plugin.toml must declare canonical author/plugin id");
+  const apiMatch = toml.match(/^plugin_api\s*=\s*(\d+)/m);
+  assert.ok(apiMatch, "plugin.toml must declare numeric plugin_api");
+  assert.ok(Number(apiMatch[1]) >= 31, "plugin_api must be >= 31 for require(), argv runAsync, and getColor()");
+
+  assert.match(toml, /^\[\[service\]\]/m, "plugin.toml must declare a [[service]] entry");
+  assert.match(toml, /^\[\[widget\]\]/m, "plugin.toml must declare a [[widget]] entry");
+  assert.match(toml, /^\[\[panel\]\]/m, "plugin.toml must declare a [[panel]] entry");
+
+  const entryMatches = [...toml.matchAll(/^entry\s*=\s*"([^"]+)"/gm)];
+  assert.ok(entryMatches.length >= 3, "plugin.toml must declare entry scripts for service, widget, and panel");
+  for (const match of entryMatches) {
+    const entryFile = path.join(NOCTALIA_DIR, match[1]);
+    assert.ok(fs.existsSync(entryFile), `Declared entry "${match[1]}" must exist`);
+  }
+});
+
+test("Noctalia v5 plugin: translations/en.json covers all setting label_key and description_key entries", () => {
+  const toml = fs.readFileSync(MANIFEST_PATH, "utf8");
+  const translations = JSON.parse(fs.readFileSync(TRANSLATIONS_PATH, "utf8"));
+
+  const keyMatches = [...toml.matchAll(/^(?:label_key|description_key)\s*=\s*"([^"]+)"/gm)];
+  assert.ok(keyMatches.length > 0, "plugin.toml must declare localized setting keys");
+  for (const match of keyMatches) {
+    assert.equal(
+      typeof translations[match[1]],
+      "string",
+      `translations/en.json must define "${match[1]}"`
+    );
+    assert.ok(translations[match[1]].trim().length > 0, `translations/en.json["${match[1]}"] must be non-empty`);
+  }
+});
+
+test("Noctalia v5 plugin: all Luau require() calls use relative .luau paths that resolve", () => {
+  const luauFiles = listLuauFiles(NOCTALIA_DIR);
+  assert.ok(luauFiles.length >= 7, "noctalia/ must contain entry scripts and lib modules");
+
+  for (const filePath of luauFiles) {
+    const src = fs.readFileSync(filePath, "utf8");
+    for (const match of src.matchAll(/\brequire\s*\(\s*["']([^"']+)["']\s*\)/g)) {
+      const target = match[1];
+      assert.match(
+        target,
+        /^\.\.?\/.+\.luau$/,
+        `${path.relative(NOCTALIA_DIR, filePath)}: require("${target}") must be relative and end in .luau`
+      );
+      const resolved = path.resolve(path.dirname(filePath), target);
+      assert.ok(
+        fs.existsSync(resolved),
+        `${path.relative(NOCTALIA_DIR, filePath)}: require("${target}") target must exist`
+      );
+    }
+  }
+});
+
+test("Noctalia v5 plugin: widget does not mix barWidget.render with imperative setText/setGlyph", () => {
+  const widgetSrc = fs.readFileSync(path.join(NOCTALIA_DIR, "widget.luau"), "utf8");
+  const usesDeclarative = /\bbarWidget\.render\s*\(/.test(widgetSrc);
+  const usesImperative = /\bbarWidget\.(?:setText|setGlyph)\s*\(/.test(widgetSrc);
+  assert.notEqual(
+    usesDeclarative && usesImperative,
+    true,
+    "widget.luau must not mix barWidget.render() with imperative barWidget.setText/setGlyph"
+  );
+});
+
+test("Noctalia v5 plugin: API client enforces URL & Bearer-token guards and UI avoids hardcoded hex colors", () => {
+  const apiSrc = fs.readFileSync(path.join(NOCTALIA_DIR, "lib/api.luau"), "utf8");
+  assert.match(apiSrc, /TimeUtil\.validateHttpUrl\(/, "api.luau must validate base URLs via TimeUtil.validateHttpUrl");
+  assert.match(
+    apiSrc,
+    /TimeUtil\.isSafeForBearerToken\(/,
+    "api.luau must enforce TimeUtil.isSafeForBearerToken before sending Authorization header"
+  );
+  assert.match(apiSrc, /pcall\(noctalia\.http\b/, "api.luau must wrap noctalia.http in pcall");
+  assert.match(
+    apiSrc,
+    /"\/task-control\/stop"[\s\S]*?"\{\}"/,
+    "stopTracking must pass raw '{}' JSON string to avoid Lua empty-table array ambiguity"
+  );
+
+  const timeUtilSrc = fs.readFileSync(path.join(NOCTALIA_DIR, "lib/time_util.luau"), "utf8");
+  assert.match(timeUtilSrc, /\[\?#\]/, "validateHttpUrl must reject query strings and fragments");
+  assert.match(timeUtilSrc, /0:0:0:0:0:0:0:1/, "isSafeForBearerToken must support expanded IPv6 loopback");
+
+  const serviceSrc = fs.readFileSync(path.join(NOCTALIA_DIR, "service.luau"), "utf8");
+  assert.match(serviceSrc, /panel_cmd_json/, "service.luau must watch dedicated panel_cmd_json channel");
+  assert.match(serviceSrc, /widget_cmd_json/, "service.luau must watch dedicated widget_cmd_json channel");
+
+  for (const filePath of listLuauFiles(NOCTALIA_DIR)) {
+    const src = fs.readFileSync(filePath, "utf8");
+    assert.doesNotMatch(src, /===|!==/, `${path.relative(NOCTALIA_DIR, filePath)} must not contain JS === or !== operators`);
+  }
+
+  for (const uiFile of ["panel.luau", "widget.luau"]) {
+    const src = fs.readFileSync(path.join(NOCTALIA_DIR, uiFile), "utf8");
+    assert.doesNotMatch(
+      src,
+      /["']#[0-9a-fA-F]{3,8}["']/,
+      `${uiFile} must use noctalia.getColor(...) instead of hardcoded hex color literals`
+    );
+  }
+});
+
+test("Noctalia v5 plugin: official noctalia plugins lint reports 0 errors and 0 warnings", { skip: !fs.existsSync(NOCTALIA_BIN) }, () => {
+  const res = spawnSync(NOCTALIA_BIN, ["plugins", "lint", NOCTALIA_DIR], { encoding: "utf8" });
+  assert.equal(res.status, 0, `noctalia plugins lint failed:\n${res.stdout}\n${res.stderr}`);
+  assert.match(res.stdout, /0 errors, 0 warnings/);
+});
+
+test("Slice 1 (TimeUtil): validates URLs, blocks Bearer token spoofing, validates dates, and truncates UTF-8 safely", () => {
+  runNoctaliaLua(`
+    local TimeUtil = require("./lib/time_util.luau")
+
+    -- URL validation
+    assert(TimeUtil.validateHttpUrl("HTTP://127.0.0.1:3876///", "") == "http://127.0.0.1:3876")
+    assert(TimeUtil.validateHttpUrl("https://sp.example.com/api/", "") == "https://sp.example.com/api")
+    assert(TimeUtil.validateHttpUrl("http://127.0.0.1:3876?x=1", "") == "")
+    assert(TimeUtil.validateHttpUrl("http://127.0.0.1:3876#frag", "") == "")
+    assert(TimeUtil.validateHttpUrl("http://127.0.0.1:3876/api?x=1", "") == "")
+    assert(TimeUtil.validateHttpUrl("http://127.0.0.1:3876/api#frag", "") == "")
+    assert(TimeUtil.validateHttpUrl("http://user@127.0.0.1:3876", "") == "")
+    assert(TimeUtil.validateHttpUrl("http://[::1].evil.com", "") == "")
+    assert(TimeUtil.validateHttpUrl("http://127.0.0.1:evil.com", "") == "")
+    assert(TimeUtil.validateHttpUrl("http://127.0.0.1:99999", "") == "")
+    assert(TimeUtil.validateHttpUrl("file:///etc/passwd", "http://127.0.0.1:3876") == "")
+    assert(TimeUtil.validateHttpUrl("", "http://127.0.0.1:3876/") == "http://127.0.0.1:3876")
+
+    -- Bearer token safety
+    assert(TimeUtil.isSafeForBearerToken("http://127.0.0.1:3876") == true)
+    assert(TimeUtil.isSafeForBearerToken("http://localhost:3876") == true)
+    assert(TimeUtil.isSafeForBearerToken("http://[::1]:3876") == true)
+    assert(TimeUtil.isSafeForBearerToken("http://[0:0:0:0:0:0:0:1]:3876") == true)
+    assert(TimeUtil.isSafeForBearerToken("https://sp.example.com") == true)
+    assert(TimeUtil.isSafeForBearerToken("http://[::1].evil.com") == false)
+    assert(TimeUtil.isSafeForBearerToken("http://127.0.0.1:evil.com") == false)
+    assert(TimeUtil.isSafeForBearerToken("http://192.168.1.50:3876") == false)
+
+    -- Calendar date validation
+    assert(TimeUtil.isValidIsoDateString("2026-02-28") == true)
+    assert(TimeUtil.isValidIsoDateString("2026-02-31") == false)
+    assert(TimeUtil.isValidIsoDateString("0000-01-01") == false)
+    assert(TimeUtil.nextLocalDateString("2026-02-28") == "2026-03-01")
+    assert(TimeUtil.previousLocalDateString("2026-03-01") == "2026-02-28")
+
+    -- UTF-8 safe truncation & Bearer redaction
+    local truncated = TimeUtil.truncateUtf8("hello 🚀 world", 7, "…")
+    assert(truncated == "hello 🚀…", "got: " .. truncated)
+    assert(utf8.len(truncated) ~= nil, "truncated string must remain valid UTF-8")
+    local redacted = TimeUtil.sanitizeErrorSnippet("Authorization: Bearer secret_tok.123\\nline2", 60)
+    assert(not redacted:find("secret_tok", 1, true))
+    assert(redacted:find("Bearer [REDACTED]", 1, true) ~= nil)
+  `);
+});
+
+test("Slice 2 (DayView): partitions Today/Yesterday, prevents 2x subtask logging, preserves active subtask, and sorts active first", () => {
+  runNoctaliaLua(`
+    local DayView = require("./lib/day_view.luau")
+
+    local tasks = {
+      {
+        id = "p1",
+        title = "Parent\\nTask",
+        dueDay = "2026-06-10",
+        isDone = false,
+        timeSpent = 1800000,
+        timeEstimate = 3600000,
+        timeSpentOnDay = { ["2026-06-10"] = 1800000 },
+      },
+      {
+        id = "s1",
+        parentId = "p1",
+        title = "Subtask 1",
+        dueDay = "2026-06-10",
+        isDone = false,
+        timeSpent = 1800000,
+        timeEstimate = 1800000,
+        timeSpentOnDay = { ["2026-06-10"] = 1800000 },
+      },
+      {
+        id = "overdue1",
+        title = "Overdue item",
+        dueDay = "2026-06-08",
+        isDone = false,
+        timeSpent = 0,
+        timeEstimate = 600000,
+      },
+      {
+        id = "doneToday",
+        title = "Finished",
+        dueDay = "2026-06-09",
+        isDone = true,
+        doneOn = "2026-06-10",
+        timeSpent = 900000,
+        timeSpentOnDay = { ["2026-06-10"] = 900000, ["2026-06-09"] = 300000 },
+      },
+    }
+
+    -- When parent is not active, subtask s1 is deduped and NOT double-counted in loggedTotalMs
+    local snap = DayView.buildDaySnapshot(tasks, "overdue1", 120000, "today", "2026-06-10")
+    assert(snap.queuedCount == 2, "expected 2 queued, got " .. tostring(snap.queuedCount))
+    assert(snap.queued[1].id == "overdue1", "active task must sort first")
+    assert(snap.queued[1].isOverdue == true)
+    assert(snap.queued[2].title == "Parent Task", "newlines must be sanitized")
+    assert(snap.doneCount == 1)
+    -- loggedTotalMs: p1 (1800000) + overdue1 fallback (120000) + doneToday (900000) = 2820000 (no 2x s1!)
+    assert(snap.loggedTotalMs == 2820000, "expected 2820000, got " .. tostring(snap.loggedTotalMs))
+
+    -- When subtask s1 IS active, it must be preserved in queued
+    local activeSubSnap = DayView.buildDaySnapshot(tasks, "s1", 1900000, "today", "2026-06-10")
+    assert(activeSubSnap.queued[1].id == "s1", "active subtask must be preserved and sorted first")
+
+    -- Yesterday includes tasks with timeSpentOnDay or dueDay on yesterday
+    local yest = DayView.buildDaySnapshot(tasks, nil, 0, "yesterday", "2026-06-10")
+    assert(yest.doneCount == 1 and yest.done[1].id == "doneToday")
+    assert(yest.loggedTotalMs == 300000, "expected 300000, got " .. tostring(yest.loggedTotalMs))
+  `);
+});
+
+test("Slice 2 (QuickAdd): parses ~duration, preserves unmatched #tokens, matches multi-word slugs, excludes TODAY, and validates dates", () => {
+  runNoctaliaLua(`
+    local QuickAdd = require("./lib/quick_add.luau")
+    local tags = {
+      { id = "TODAY", title = "Today" },
+      { id = "t-deep", title = "Deep Work" },
+      { id = "t-ops", title = "Ops" },
+    }
+
+    local r1 = QuickAdd.parse("Fix PR #123 #deep-work ~1h30m @tomorrow", tags, "2026-06-10")
+    assert(r1.ok == true)
+    assert(r1.taskPayload.title == "Fix PR #123", "unmatched #123 must stay in title, got: " .. r1.taskPayload.title)
+    assert(r1.taskPayload.dueDay == "2026-06-11")
+    assert(r1.taskPayload.timeEstimate == 5400000)
+    assert(#r1.taskPayload.tagIds == 1 and r1.taskPayload.tagIds[1] == "t-deep")
+
+    -- TODAY tag excluded; 0m rejected and kept in title; invalid date kept in title
+    local r2 = QuickAdd.parse("Check #today 0m @2026-02-31 1.5h", tags, "2026-06-10")
+    assert(r2.ok == true)
+    assert(r2.taskPayload.tagIds == nil, "TODAY tag must never be attached")
+    assert(r2.taskPayload.dueDay == "2026-06-10", "invalid date must fall back to today")
+    assert(r2.taskPayload.timeEstimate == 5400000)
+    assert(r2.taskPayload.title == "Check #today 0m @2026-02-31", "got: " .. r2.taskPayload.title)
+  `);
+});
+
+test("Slice 3 (Api): fails closed on invalid URL / non-loopback Bearer, sends raw '{}' on stop, and aborts PATCH if stop fails", () => {
+  runNoctaliaLua(`
+    local Api = require("./lib/api.luau")
+
+    -- Invalid URL fails closed without making an HTTP call
+    local err1 = nil
+    Api.getTasks("ftp://bad", "tok", function(e) err1 = e end)
+    assert(err1 ~= nil and #_test_host.httpCalls == 0)
+
+    -- Non-loopback HTTP refuses Bearer token
+    local err2 = nil
+    Api.getTasks("http://evil.example:3876", "secret", function(e) err2 = e end)
+    assert(err2 ~= nil and #_test_host.httpCalls == 0)
+
+    -- stopTracking sends literal "{}" body
+    Api.stopTracking("http://127.0.0.1:3876", "tok", function() end)
+    assert(#_test_host.httpCalls == 1)
+    assert(_test_host.httpCalls[1].body == "{}", "expected '{}', got: " .. tostring(_test_host.httpCalls[1].body))
+
+    -- setTaskDone aborts PATCH when stopTracking fails
+    _test_host.httpCalls = {}
+    _test_host.httpHandler = function(req)
+      if req.url:find("/task-control/stop", 1, true) then
+        return { ok = false, status = 500, body = "stop failed" }
+      end
+      return { ok = true, status = 200, body = "{}" }
+    end
+    local doneErr = nil
+    Api.setTaskDone("http://127.0.0.1:3876", "tok", "t1", true, "t1", function(e) doneErr = e end)
+    assert(doneErr ~= nil and doneErr.status == 500)
+    assert(#_test_host.httpCalls == 1, "PATCH must not be sent when stopTracking fails")
+  `);
+});
+
+test("Slice 3 (Service): invalid api_url fails closed, 401 reloads token file, 429 backs off, and panel_cmd_json quick_add updates quickAddSuccessSeq", () => {
+  runNoctaliaLua(`
+    _test_host.env.XDG_CONFIG_HOME = "/fake/config"
+    _test_host.files["/fake/config/superProductivity/local-rest-api-token"] = "tok-v1\\n"
+    _test_host.config.api_url = "ftp://invalid-host"
+    _test_host.config.api_token = ""
+    _test_host.config.poll_active_sec = 4
+    _test_host.config.poll_idle_sec = 10
+
+    -- Load service with invalid api_url: must fail closed with 0 HTTP calls
+    assert(loadfile(arg[1] .. "/service.luau"))()
+    assert(#_test_host.httpCalls == 0, "invalid api_url must not fall back to localhost")
+    local snap0 = noctalia.json.decode(_test_host.stateStore.snapshot_json)
+    assert(snap0.connected == false)
+
+    -- Switch to valid URL; simulate 401 with rotated token file -> auto-reload succeeds
+    _test_host.config.api_url = "http://127.0.0.1:3876"
+    local authAttempt = 0
+    _test_host.httpHandler = function(req)
+      if req.url:find("/health", 1, true) then
+        return { ok = true, status = 200, body = '{"ok":true}' }
+      elseif req.url:find("/tasks", 1, true) and req.method == "POST" then
+        return { ok = true, status = 200, body = '{"id":"new-1","title":"Ship"}' }
+      else
+        local hasV2 = false
+        for _, h in ipairs(req.headers or {}) do
+          if h == "Authorization: Bearer tok-v2" then hasV2 = true end
+        end
+        if not hasV2 then
+          authAttempt = authAttempt + 1
+          _test_host.files["/fake/config/superProductivity/local-rest-api-token"] = "tok-v2\\n"
+          return { ok = false, status = 401, body = "Unauthorized" }
+        end
+        if req.url:find("/task-control/current", 1, true) then
+          return { ok = true, status = 200, body = '{}' }
+        end
+        return { ok = true, status = 200, body = '[]' }
+      end
+    end
+
+    onConfigChanged()
+    local snap1 = noctalia.json.decode(_test_host.stateStore.snapshot_json)
+    assert(authAttempt >= 1, "expected at least one 401 before token reload")
+    assert(snap1.connected == true and snap1.lastError == "", "expected recovery after 401 token reload, got: " .. tostring(snap1.lastError))
+
+    -- Dispatch quick_add via panel_cmd_json -> increments quickAddSuccessSeq
+    noctalia.state.set("panel_cmd_json", noctalia.json.encode({
+      sender = "panel",
+      seq = 1,
+      action = "quick_add",
+      text = "Ship ~30m",
+    }))
+    local snap2 = noctalia.json.decode(_test_host.stateStore.snapshot_json)
+    assert(snap2.quickAddSuccessSeq == 1, "expected quickAddSuccessSeq == 1")
+
+    -- Simulate 429 rate-limit -> backoff 5000ms then 10000ms
+    _test_host.httpHandler = function(req)
+      if req.url:find("/health", 1, true) then
+        return { ok = true, status = 200, body = '{"ok":true}' }
+      end
+      return { ok = false, status = 429, body = "Too Many Requests" }
+    end
+    update()
+    assert(_test_host.updateIntervalMs == 5000, "expected 5000ms backoff, got " .. tostring(_test_host.updateIntervalMs))
+    update()
+    assert(_test_host.updateIntervalMs == 10000, "expected 10000ms backoff, got " .. tostring(_test_host.updateIntervalMs))
+  `);
+});
+
+test("Slice 4 (Widget): renders offline/idle/active UTF-8 bar states, toggles panel on click, and refreshes on middle click", () => {
+  runNoctaliaLua(`
+    assert(loadfile(arg[1] .. "/widget.luau"))()
+    assert(_test_host.bar.glyph == "clock")
+
+    -- Push offline snapshot
+    noctalia.state.set("snapshot_json", noctalia.json.encode({
+      connected = false,
+      lastError = "Offline",
+    }))
+    assert(_test_host.bar.glyph == "clock-off")
+    assert(_test_host.bar.text == "SP Offline")
+
+    -- Push active task with emoji title (>24 chars) to verify UTF-8 safe truncation
+    noctalia.state.set("snapshot_json", noctalia.json.encode({
+      connected = true,
+      lastError = "",
+      polledAtMs = os.time() * 1000,
+      activeTask = { id = "t1", title = "Ship Noctalia 🚀🚀🚀 super fast release", elapsedMs = 65000 },
+      today = { queuedCount = 3, loggedTotalMs = 1800000 },
+    }))
+    assert(_test_host.bar.glyph == "player-play")
+    assert(utf8.len(_test_host.bar.text) ~= nil, "bar text must remain valid UTF-8")
+    assert(_test_host.bar.text:find("01:05", 1, true) ~= nil)
+
+    onClick()
+    assert(#_test_host.toggledPanels == 1 and _test_host.toggledPanels[1] == "superproductivity/widget:panel")
+
+    onMiddleClick()
+    local cmd = noctalia.json.decode(_test_host.stateStore.widget_cmd_json)
+    assert(cmd.sender == "widget" and cmd.action == "refresh")
+  `);
+});
+
+test("Slice 4 (Panel): preserves quickAddDraft across day switch and clears ui.input only after quickAddSuccessSeq increments", () => {
+  runNoctaliaLua(`
+    local function findInput(node)
+      if type(node) ~= "table" then return nil end
+      if node.kind == "input" then return node end
+      for _, child in ipairs(node.children or {}) do
+        local found = findInput(child)
+        if found then return found end
+      end
+      return nil
+    end
+
+    assert(loadfile(arg[1] .. "/panel.luau"))()
+    noctalia.state.set("snapshot_json", noctalia.json.encode({
+      connected = true,
+      lastError = "",
+      polledAtMs = os.time() * 1000,
+      quickAddSuccessSeq = 0,
+      today = { queued = { { id = "t1", title = "Task A", isDone = false, isActive = false, timeSpent = 0, timeEstimate = 600000 } }, done = {}, queuedCount = 1, doneCount = 0, loggedTotalMs = 0, remainingMs = 600000 },
+      yesterday = { queued = {}, done = {}, queuedCount = 0, doneCount = 0, loggedTotalMs = 0, remainingMs = 0 },
+    }))
+
+    onOpen(nil)
+    assert(_test_host.panel.wantsSecondTicks == true)
+    local inp0 = findInput(_test_host.panel.lastTree)
+    assert(inp0 ~= nil and inp0.props.key == "quick-add-0")
+
+    -- Type draft, switch to yesterday and back -> draft must still be seeded into ui.input
+    onQuickAddChanged("Draft task ~15m")
+    onSelectYesterday()
+    assert(findInput(_test_host.panel.lastTree) == nil)
+    onSelectToday()
+    local inp1 = findInput(_test_host.panel.lastTree)
+    assert(inp1 ~= nil and inp1.props.value == "Draft task ~15m")
+
+    -- Submit sends command on panel_cmd_json without immediately wiping draft
+    onQuickAddSubmit()
+    local cmd = noctalia.json.decode(_test_host.stateStore.panel_cmd_json)
+    assert(cmd.sender == "panel" and cmd.action == "quick_add" and cmd.text == "Draft task ~15m")
+    assert(findInput(_test_host.panel.lastTree).props.key == "quick-add-0")
+
+    -- Once service increments quickAddSuccessSeq, panel clears draft and rotates ui.input key
+    noctalia.state.set("snapshot_json", noctalia.json.encode({
+      connected = true,
+      lastError = "",
+      polledAtMs = os.time() * 1000,
+      quickAddSuccessSeq = 1,
+      today = { queued = {}, done = {}, queuedCount = 0, doneCount = 0, loggedTotalMs = 0, remainingMs = 0 },
+      yesterday = { queued = {}, done = {}, queuedCount = 0, doneCount = 0, loggedTotalMs = 0, remainingMs = 0 },
+    }))
+    local inp2 = findInput(_test_host.panel.lastTree)
+    assert(inp2 ~= nil and inp2.props.key == "quick-add-1" and inp2.props.value == "")
+
+    onClose()
+    assert(_test_host.panel.wantsSecondTicks == false)
+  `);
+});
+
+test("Regression: TimeUtil.trim handles 80KB JSON payloads in O(N) without pattern backtracking and onConfigChanged recovers from stuck in-flight polls", () => {
+  runNoctaliaLua(`
+    local TimeUtil = require("./lib/time_util.luau")
+
+    -- 80KB JSON-like payload (mirrors real /tasks?includeDone=true response)
+    local largeJson = '{"ok":true,"data":[' .. string.rep('{"id":"t","title":"Task item"},', 2600) .. '{"id":"last"}]}'
+    local t0 = os.clock()
+    local trimmed = TimeUtil.trim("  " .. largeJson .. "  \\n")
+    local elapsed = os.clock() - t0
+    assert(trimmed == largeJson, "TimeUtil.trim must preserve large payload")
+    assert(elapsed < 0.05, "TimeUtil.trim took too long on 80KB string: " .. tostring(elapsed) .. "s")
+
+    -- Verify onConfigChanged() recovers even if a previous poll was stuck in-flight
+    _test_host.config.api_url = "http://127.0.0.1:3876"
+    _test_host.config.api_token = ""
+    _test_host.config.poll_active_sec = 4
+    _test_host.config.poll_idle_sec = 10
+
+    -- First load: /health succeeds, /tasks hangs (callback never invoked, simulating aborted callback)
+    _test_host.httpHandler = function(req)
+      if req.url:find("/health", 1, true) then
+        return { ok = true, status = 200, body = '{"ok":true}' }
+      end
+      return { ok = false, status = 401, body = "Unauthorized" }
+    end
+    assert(loadfile(arg[1] .. "/service.luau"))()
+    local snapBefore = noctalia.json.decode(_test_host.stateStore.snapshot_json)
+    assert(snapBefore.lastError:find("401", 1, true) ~= nil, "expected initial 401")
+
+    -- Now simulate a hung /tasks request (leaving pollInFlight = true)
+    local origHttp = noctalia.http
+    noctalia.http = function(req, cb)
+      if req.url:find("/health", 1, true) then
+        cb({ ok = true, status = 200, body = '{"ok":true}' })
+        return true
+      end
+      -- Drop callback to simulate an uncaught error / aborted async HTTP callback
+      return true
+    end
+    update()
+
+    -- Restore HTTP handler with valid token check, then change api_token via onConfigChanged()
+    noctalia.http = origHttp
+    _test_host.config.api_token = "valid-token-123"
+    _test_host.httpHandler = function(req)
+      if req.url:find("/health", 1, true) then
+        return { ok = true, status = 200, body = '{"ok":true}' }
+      end
+      local hasAuth = false
+      for _, h in ipairs(req.headers or {}) do
+        if h == "Authorization: Bearer valid-token-123" then hasAuth = true end
+      end
+      if not hasAuth then
+        return { ok = false, status = 401, body = "Unauthorized" }
+      end
+      if req.url:find("/task-control/current", 1, true) then
+        return { ok = true, status = 200, body = '{"ok":true,"data":null}' }
+      end
+      return { ok = true, status = 200, body = '{"ok":true,"data":[]}' }
+    end
+
+    onConfigChanged()
+    local snapAfter = noctalia.json.decode(_test_host.stateStore.snapshot_json)
+    assert(snapAfter.connected == true, "expected connected after onConfigChanged")
+    assert(snapAfter.lastError == "", "expected cleared error after onConfigChanged, got: " .. tostring(snapAfter.lastError))
+  `);
+});
+
+test("Cockpit Task 1 (DayView): resolves non-TODAY tags, ordered subtasks, progress/overEstimate, and availableTags", () => {
+  runNoctaliaLua(`
+    local DayView = require("./lib/day_view.luau")
+    local allTags = {
+      { id = "TODAY", title = "Today" },
+      { id = "t-work", title = "Work" },
+      { id = "t-urgent", title = "Urgent" },
+      { id = "t-ops", title = "Ops" },
+      { id = "t-extra1", title = "Extra1" },
+      { id = "t-extra2", title = "Extra2" },
+    }
+    local allTasks = {
+      {
+        id = "p1",
+        title = "Ship cockpit",
+        dueDay = "2026-05-02",
+        isDone = false,
+        timeSpent = 45 * 60000,
+        timeEstimate = 30 * 60000,
+        tagIds = { "TODAY", "t-work", "t-urgent", "t-ops", "t-extra1", "t-extra2" },
+        subTaskIds = { "s2", "s1" },
+      },
+      { id = "s1", parentId = "p1", title = "First by array, second by subTaskIds", isDone = true, timeSpent = 10 * 60000, timeEstimate = 15 * 60000 },
+      { id = "s2", parentId = "p1", title = "First by subTaskIds", isDone = false, timeSpent = 5 * 60000, timeEstimate = 15 * 60000 },
+      {
+        id = "p2",
+        title = "Halfway task",
+        dueDay = "2026-05-02",
+        isDone = false,
+        timeSpent = 15 * 60000,
+        timeEstimate = 30 * 60000,
+        tagIds = { "t-work" },
+      },
+    }
+
+    local snap = DayView.buildDaySnapshot(allTasks, nil, 0, "today", "2026-05-02", allTags)
+    assert(snap.queuedCount == 2, "expected 2 top-level queued tasks")
+
+    local p1 = snap.queued[1]
+    assert(p1.id == "p1")
+    assert(type(p1.tags) == "table" and #p1.tags == 4, "tags must exclude TODAY and cap at 4, got " .. tostring(type(p1.tags) == "table" and #p1.tags or nil))
+    assert(p1.tags[1].id == "t-work" and p1.tags[1].title == "Work")
+    assert(p1.subtaskTotal == 2 and p1.subtaskDone == 1, "expected subtask counts 1/2")
+    assert(type(p1.subtasks) == "table" and #p1.subtasks == 2)
+    assert(p1.subtasks[1].id == "s2" and p1.subtasks[2].id == "s1", "subtasks must honor subTaskIds order")
+    assert(p1.progress == 1, "over-estimate progress must clamp to 1")
+    assert(p1.isOverEstimate == true, "expected isOverEstimate == true")
+
+    local p2 = snap.queued[2]
+    assert(math.abs(p2.progress - 0.5) < 0.001, "expected progress ~0.5")
+    assert(p2.isOverEstimate == false)
+
+    assert(type(snap.availableTags) == "table" and #snap.availableTags >= 2, "expected availableTags")
+    local workEntry = nil
+    for _, t in ipairs(snap.availableTags) do
+      assert(t.id:upper() ~= "TODAY", "availableTags must exclude TODAY")
+      if t.id == "t-work" then workEntry = t end
+    end
+    assert(workEntry ~= nil and workEntry.count == 2, "expected Work tag count == 2")
+  `);
+});
+
+test("Cockpit Task 2 (Api & Service): deferTask/deleteTask stop active task before mutating, abort if stop fails, and service publishes tags", () => {
+  runNoctaliaLua(`
+    local Api = require("./lib/api.luau")
+
+    -- Reject invalid dueDay and empty taskId before any HTTP call
+    local badErr = nil
+    Api.deferTask("http://127.0.0.1:3876", "tok", "t1", "not-a-date", nil, function(err) badErr = err end)
+    assert(badErr ~= nil and #_test_host.httpCalls == 0, "deferTask must reject invalid dueDay")
+
+    local emptyDeferErr = nil
+    Api.deferTask("http://127.0.0.1:3876", "tok", "  ", "2026-05-03", nil, function(err) emptyDeferErr = err end)
+    assert(emptyDeferErr ~= nil and #_test_host.httpCalls == 0, "deferTask must reject empty taskId")
+
+    local emptyDelErr = nil
+    Api.deleteTask("http://127.0.0.1:3876", "tok", "", nil, function(err) emptyDelErr = err end)
+    assert(emptyDelErr ~= nil and #_test_host.httpCalls == 0, "deleteTask must reject empty taskId")
+
+    -- Deferring/deleting active task aborts mutation if stop fails
+    _test_host.httpHandler = function(req)
+      if req.url:find("/task-control/stop", 1, true) then
+        return { ok = false, status = 500, body = "stop failed" }
+      end
+      return { ok = true, status = 200, body = "{}" }
+    end
+    local deferFail = nil
+    Api.deferTask("http://127.0.0.1:3876", "tok", "t1", "2026-05-03", "t1", function(err) deferFail = err end)
+    assert(deferFail ~= nil and deferFail.status == 500)
+    assert(#_test_host.httpCalls == 1, "deferTask must abort PATCH if stop fails")
+
+    _test_host.httpCalls = {}
+    local delFail = nil
+    Api.deleteTask("http://127.0.0.1:3876", "tok", "t1", "t1", function(err) delFail = err end)
+    assert(delFail ~= nil and delFail.status == 500)
+    assert(#_test_host.httpCalls == 1, "deleteTask must abort DELETE if stop fails")
+
+    -- Deleting active task stops first then sends DELETE
+    _test_host.httpCalls = {}
+    _test_host.httpHandler = function(req)
+      return { ok = true, status = 200, body = "{}" }
+    end
+    local delErr = "unset"
+    Api.deleteTask("http://127.0.0.1:3876", "tok", "t1", "t1", function(err) delErr = err end)
+    assert(delErr == nil)
+    assert(#_test_host.httpCalls == 2)
+    assert(_test_host.httpCalls[1].url:find("/task-control/stop", 1, true) ~= nil)
+    assert(_test_host.httpCalls[2].method == "DELETE" and _test_host.httpCalls[2].url:find("/tasks/t1", 1, true) ~= nil)
+
+    -- Service publishes simplified non-TODAY tags and handles defer & delete commands
+    _test_host.httpCalls = {}
+    _test_host.config.api_url = "http://127.0.0.1:3876"
+    _test_host.config.api_token = "tok"
+    _test_host.config.poll_active_sec = 4
+    _test_host.config.poll_idle_sec = 10
+    local seenPatch, seenDelete = false, false
+    _test_host.httpHandler = function(req)
+      if req.url:find("/health", 1, true) then
+        return { ok = true, status = 200, body = '{"ok":true}' }
+      elseif req.url:find("/task-control/current", 1, true) then
+        return { ok = true, status = 200, body = '{}' }
+      elseif req.url:find("/tags", 1, true) then
+        return { ok = true, status = 200, body = '[{"id":"TODAY","title":"Today"},{"id":"w1","title":"Work"}]' }
+      elseif req.url:find("/tasks?includeDone=true", 1, true) then
+        return { ok = true, status = 200, body = '[{"id":"t1","title":"Task 1","tagIds":["TODAY","w1"],"isDone":false,"timeSpent":0,"timeEstimate":1800000}]' }
+      elseif req.method == "PATCH" and req.url:find("/tasks/t1", 1, true) then
+        seenPatch = true
+        return { ok = true, status = 200, body = '{}' }
+      elseif req.method == "DELETE" and req.url:find("/tasks/t1", 1, true) then
+        seenDelete = true
+        return { ok = true, status = 200, body = '{}' }
+      end
+      return { ok = true, status = 200, body = '{}' }
+    end
+
+    assert(loadfile(arg[1] .. "/service.luau"))()
+    local snap = noctalia.json.decode(_test_host.stateStore.snapshot_json)
+    assert(type(snap.tags) == "table" and #snap.tags == 1 and snap.tags[1].id == "w1" and snap.tags[1].title == "Work", "service must publish non-TODAY tags")
+    assert(#snap.today.queued == 1 and #snap.today.queued[1].tags == 1 and snap.today.queued[1].tags[1].title == "Work")
+
+    noctalia.state.set("panel_cmd_json", noctalia.json.encode({ sender = "panel", seq = 1, action = "defer", taskId = "t1", dueDay = "2026-05-03" }))
+    assert(seenPatch == true, "service must dispatch PATCH on defer command")
+
+    noctalia.state.set("panel_cmd_json", noctalia.json.encode({ sender = "panel", seq = 2, action = "delete", taskId = "t1" }))
+    assert(seenDelete == true, "service must dispatch DELETE on delete command")
+  `);
+});
+
+test("Cockpit Task 3 (Panel Chrome): 480x600 footprint, active focus progress bar, live quick-add preview chips, and tag filter bar", () => {
+  const manifest = fs.readFileSync(MANIFEST_PATH, "utf8");
+  assert.match(manifest, /width\s*=\s*480/, "plugin.toml panel width must be 480");
+  assert.match(manifest, /height\s*=\s*600/, "plugin.toml panel height must be 600");
+
+  runNoctaliaLua(`
+    local function collectNodes(node, pred, out)
+      out = out or {}
+      if type(node) ~= "table" then return out end
+      if pred(node) then table.insert(out, node) end
+      for _, child in ipairs(node.children or {}) do
+        collectNodes(child, pred, out)
+      end
+      return out
+    end
+
+    assert(loadfile(arg[1] .. "/panel.luau"))()
+    noctalia.state.set("snapshot_json", noctalia.json.encode({
+      connected = true,
+      lastError = "",
+      polledAtMs = os.time() * 1000,
+      todayDate = "2026-05-02",
+      quickAddSuccessSeq = 0,
+      activeTask = { id = "t1", title = "Focus task", elapsedMs = 900000, timeEstimate = 1800000 },
+      tags = { { id = "w1", title = "Work" }, { id = "p1", title = "Personal" } },
+      today = {
+        queued = {
+          { id = "t1", title = "Focus task", isDone = false, isActive = true, timeSpent = 900000, timeEstimate = 1800000, progress = 0.5, isOverEstimate = false, tags = { { id = "w1", title = "Work" } }, tagIds = { "w1" }, subtasks = {}, subtaskTotal = 0, subtaskDone = 0 },
+          { id = "t2", title = "Home errand", isDone = false, isActive = false, timeSpent = 0, timeEstimate = 0, progress = 0, isOverEstimate = false, tags = { { id = "p1", title = "Personal" } }, tagIds = { "p1" }, subtasks = {}, subtaskTotal = 0, subtaskDone = 0 },
+        },
+        done = {},
+        queuedCount = 2,
+        doneCount = 0,
+        loggedTotalMs = 900000,
+        remainingMs = 900000,
+        availableTags = { { id = "w1", title = "Work", count = 1 }, { id = "p1", title = "Personal", count = 1 } },
+      },
+      yesterday = {
+        queued = {},
+        done = {},
+        queuedCount = 0,
+        doneCount = 0,
+        loggedTotalMs = 0,
+        remainingMs = 0,
+        availableTags = {},
+      },
+    }))
+
+    onOpen(nil)
+
+    -- Active focus banner has a ui.progress node
+    local focusProgress = collectNodes(_test_host.panel.lastTree, function(n)
+      return n.kind == "progress" and n.props.key == "focus-progress"
+    end)
+    assert(#focusProgress == 1, "expected focus-progress ui.progress bar")
+
+    -- Typing metadata into quick-add shows live preview chips
+    local previewBefore = collectNodes(_test_host.panel.lastTree, function(n)
+      return n.props and n.props.key == "quick-add-preview"
+    end)
+    assert(#previewBefore == 0, "preview row must be hidden when draft has no metadata")
+
+    onQuickAddChanged("Deploy fix #work ~30m @tomorrow")
+    local previewAfter = collectNodes(_test_host.panel.lastTree, function(n)
+      return n.props and n.props.key == "quick-add-preview"
+    end)
+    assert(#previewAfter == 1, "preview row must appear when draft has parsed tokens")
+    local previewLabels = collectNodes(previewAfter[1], function(n) return n.kind == "label" end)
+    local joined = ""
+    for _, lbl in ipairs(previewLabels) do joined = joined .. " " .. tostring(lbl.props.text or "") end
+    assert(joined:find("30m", 1, true) ~= nil, "preview must show duration, got: " .. joined)
+    assert(joined:find("2026-05-03", 1, true) ~= nil, "preview must show resolved due date, got: " .. joined)
+    assert(joined:find("Work", 1, true) ~= nil, "preview must show matched tag title, got: " .. joined)
+
+    -- Tag filter bar filters visible task rows client-side
+    local workFilterBtns = collectNodes(_test_host.panel.lastTree, function(n)
+      return n.kind == "button" and n.props.key == "tag-filter-w1"
+    end)
+    assert(#workFilterBtns == 1, "expected Work tag filter button")
+    workFilterBtns[1].props.onClick()
+
+    local visibleRows = collectNodes(_test_host.panel.lastTree, function(n)
+      return n.props and type(n.props.key) == "string" and n.props.key:sub(1, 5) == "task-"
+    end)
+    assert(#visibleRows == 1 and visibleRows[1].props.key == "task-t1", "expected only Work task visible after filtering")
+
+    -- Switching to Yesterday (where w1 tag is absent) resets selectedTagId; returning to Today shows both tasks
+    onSelectYesterday()
+    onSelectToday()
+    local restoredRows = collectNodes(_test_host.panel.lastTree, function(n)
+      return n.props and type(n.props.key) == "string" and n.props.key:sub(1, 5) == "task-"
+    end)
+    assert(#restoredRows == 2, "expected stale tag filter cleared after day switch, got " .. tostring(#restoredRows))
+  `);
+});
+
+test("Cockpit Task 4 (Task Rows & Drawer): progress bars, tag chips, single-row expansion, subtasks, defer, and two-click delete", () => {
+  runNoctaliaLua(`
+    local function findByKey(node, targetKey)
+      if type(node) ~= "table" then return nil end
+      if node.props and node.props.key == targetKey then return node end
+      for _, child in ipairs(node.children or {}) do
+        local hit = findByKey(child, targetKey)
+        if hit then return hit end
+      end
+      return nil
+    end
+
+    assert(loadfile(arg[1] .. "/panel.luau"))()
+    noctalia.state.set("snapshot_json", noctalia.json.encode({
+      connected = true,
+      lastError = "",
+      polledAtMs = os.time() * 1000,
+      todayDate = "2026-05-02",
+      quickAddSuccessSeq = 0,
+      tags = { { id = "w1", title = "Work" } },
+      today = {
+        queued = {
+          {
+            id = "t1",
+            title = "Overrun task",
+            isDone = false,
+            isActive = false,
+            timeSpent = 45 * 60000,
+            timeEstimate = 30 * 60000,
+            progress = 1,
+            isOverEstimate = true,
+            tags = { { id = "w1", title = "Work" } },
+            tagIds = { "w1" },
+            subtasks = {
+              { id = "s1", title = "Subtask 1", isDone = false, isActive = false, timeSpent = 0, timeEstimate = 600000 },
+            },
+            subtaskTotal = 1,
+            subtaskDone = 0,
+          },
+          {
+            id = "t2",
+            title = "Second task",
+            isDone = false,
+            isActive = false,
+            timeSpent = 0,
+            timeEstimate = 0,
+            progress = 0,
+            isOverEstimate = false,
+            tags = {},
+            tagIds = {},
+            subtasks = {},
+            subtaskTotal = 0,
+            subtaskDone = 0,
+          },
+        },
+        done = {},
+        queuedCount = 2,
+        doneCount = 0,
+        loggedTotalMs = 45 * 60000,
+        remainingMs = 0,
+        availableTags = { { id = "w1", title = "Work", count = 1 } },
+      },
+      yesterday = { queued = {}, done = {}, queuedCount = 0, doneCount = 0, loggedTotalMs = 0, remainingMs = 0, availableTags = {} },
+    }))
+
+    onOpen(nil)
+
+    -- Progress bar uses error color when over-estimate, and tag chip renders
+    local prog = findByKey(_test_host.panel.lastTree, "progress-t1")
+    assert(prog ~= nil and prog.kind == "progress", "expected per-task progress bar for t1")
+    assert(prog.props.fill == noctalia.getColor("error"), "over-estimate progress bar must use error color")
+    assert(findByKey(_test_host.panel.lastTree, "tag-chip-t1-w1") ~= nil, "expected inline tag chip for t1")
+
+    -- Expand t1 -> drawer appears with subtask, defer, and delete
+    local toggle1 = findByKey(_test_host.panel.lastTree, "row-toggle-t1")
+    assert(toggle1 ~= nil and type(toggle1.props.onClick) == "function", "expected clickable row-toggle-t1")
+    toggle1.props.onClick()
+    assert(findByKey(_test_host.panel.lastTree, "drawer-t1") ~= nil, "expected drawer-t1 after expanding t1")
+    assert(findByKey(_test_host.panel.lastTree, "subtask-s1") ~= nil, "expected subtask-s1 inside drawer-t1")
+
+    -- Defer button dispatches defer command to tomorrow (2026-05-03) and collapses drawer
+    local deferBtn = findByKey(_test_host.panel.lastTree, "defer-t1")
+    assert(deferBtn ~= nil)
+    deferBtn.props.onClick()
+    local deferCmd = noctalia.json.decode(_test_host.stateStore.panel_cmd_json)
+    assert(deferCmd.action == "defer" and deferCmd.taskId == "t1" and deferCmd.dueDay == "2026-05-03")
+    assert(findByKey(_test_host.panel.lastTree, "drawer-t1") == nil, "deferring collapses drawer")
+
+    -- Re-expand t1; first click on Delete arms confirmation without dispatching delete
+    findByKey(_test_host.panel.lastTree, "row-toggle-t1").props.onClick()
+    local delBtn1 = findByKey(_test_host.panel.lastTree, "delete-t1")
+    assert(delBtn1 ~= nil)
+    delBtn1.props.onClick()
+    local afterArm = noctalia.json.decode(_test_host.stateStore.panel_cmd_json)
+    assert(afterArm.action == "defer", "first click on Delete must not dispatch delete")
+    local delBtnArmed = findByKey(_test_host.panel.lastTree, "delete-t1")
+    assert(delBtnArmed ~= nil and delBtnArmed.props.text:find("Confirm", 1, true) ~= nil, "armed delete button must ask for confirmation")
+
+    -- Expanding t2 collapses t1 and disarms delete; re-expanding t1 starts disarmed
+    findByKey(_test_host.panel.lastTree, "row-toggle-t2").props.onClick()
+    assert(findByKey(_test_host.panel.lastTree, "drawer-t1") == nil, "expanding t2 must collapse t1")
+    assert(findByKey(_test_host.panel.lastTree, "drawer-t2") ~= nil, "expected drawer-t2")
+
+    -- Re-expand t1 and double-click delete -> dispatches delete
+    findByKey(_test_host.panel.lastTree, "row-toggle-t1").props.onClick()
+    findByKey(_test_host.panel.lastTree, "delete-t1").props.onClick()
+    findByKey(_test_host.panel.lastTree, "delete-t1").props.onClick()
+    local delCmd = noctalia.json.decode(_test_host.stateStore.panel_cmd_json)
+    assert(delCmd.action == "delete" and delCmd.taskId == "t1", "second click on Delete must dispatch delete")
+  `);
+});
+
+test("Security Hardening: api_token marked secret (plugin_api >= 47), unified taskId validation, and QuickAdd input size cap", () => {
+  const manifest = fs.readFileSync(MANIFEST_PATH, "utf8");
+  const apiMatch = manifest.match(/plugin_api\s*=\s*(\d+)/);
+  assert.ok(apiMatch && Number(apiMatch[1]) >= 47, "plugin_api must be >= 47 for secret = true");
+  assert.match(manifest, /key\s*=\s*"api_token"[\s\S]*?secret\s*=\s*true/, "api_token setting must declare secret = true");
+
+  runNoctaliaLua(`
+    local Api = require("./lib/api.luau")
+    local QuickAdd = require("./lib/quick_add.luau")
+
+    -- startTask and setTaskDone reject empty, control-char, and oversized taskIds with 0 HTTP calls
+    local badIds = { "", "   ", "bad\\nid", string.rep("a", 129) }
+    for _, badId in ipairs(badIds) do
+      local e1, e2, e3, e4 = nil, nil, nil, nil
+      Api.startTask("http://127.0.0.1:3876", "tok", badId, function(err) e1 = err end)
+      Api.setTaskDone("http://127.0.0.1:3876", "tok", badId, true, nil, function(err) e2 = err end)
+      Api.deferTask("http://127.0.0.1:3876", "tok", badId, "2026-05-03", nil, function(err) e3 = err end)
+      Api.deleteTask("http://127.0.0.1:3876", "tok", badId, nil, function(err) e4 = err end)
+      assert(e1 ~= nil and e2 ~= nil and e3 ~= nil and e4 ~= nil, "all task mutations must reject invalid taskId")
+    end
+    assert(#_test_host.httpCalls == 0, "invalid taskId must make 0 HTTP calls")
+
+    -- QuickAdd.parse caps huge input (>2048 bytes) safely before sanitization
+    local huge = "Ship fix " .. string.rep("x", 50000) .. " ~30m"
+    local t0 = os.clock()
+    local res = QuickAdd.parse(huge, {}, "2026-05-02")
+    local elapsed = os.clock() - t0
+    assert(res.ok == true, "oversized quick-add input must degrade safely")
+    assert(#res.taskPayload.title <= 300, "title must still respect MAX_TITLE_CHARS")
+    assert(res.taskPayload.timeEstimate == nil, "tokens past 2048-byte cap must be ignored")
+    assert(elapsed < 0.05, "oversized quick-add must complete quickly")
+  `);
+});

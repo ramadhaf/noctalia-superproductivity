@@ -1,0 +1,62 @@
+# Noctalia v5 plugin manifest for Super Productivity
+# Sources:
+#   https://docs.noctalia.dev/development/plugins/manifest-settings
+#   https://docs.noctalia.dev/development/plugins/api-versions
+#   https://docs.noctalia.dev/development/plugins/declarative-ui
+
+id = "superproductivity/widget"
+name = "Super Productivity"
+version = "1.0.0"
+# plugin_api = 47 covers require() (>=22), argv runAsync (>=24), noctalia.getColor() (>=31), and secret = true (>=47).
+plugin_api = 47
+author = "superproductivity"
+description = "Track time, view Today/Yesterday tasks, complete tasks, and quick-add to-dos in Super Productivity via its local REST API."
+
+# Plugin-level settings (Settings -> Plugins), read via noctalia.getConfig(key)
+[[setting]]
+key = "api_url"
+type = "string"
+label_key = "settings.api_url.label"
+description_key = "settings.api_url.description"
+default = "http://127.0.0.1:3876"
+
+[[setting]]
+key = "api_token"
+type = "string"
+secret = true
+label_key = "settings.api_token.label"
+description_key = "settings.api_token.description"
+default = ""
+
+[[setting]]
+key = "poll_active_sec"
+type = "int"
+label_key = "settings.poll_active_sec.label"
+description_key = "settings.poll_active_sec.description"
+default = 4
+
+[[setting]]
+key = "poll_idle_sec"
+type = "int"
+label_key = "settings.poll_idle_sec.label"
+description_key = "settings.poll_idle_sec.description"
+default = 10
+
+# Headless background service owning polling, token discovery, and REST mutations
+[[service]]
+id = "sync"
+entry = "service.luau"
+
+# Bar widget displaying active task/timer or queued count; toggles the panel on click
+[[widget]]
+id = "bar"
+name = "Super Productivity"
+description = "Shows the active Super Productivity task timer or today's queue count."
+entry = "widget.luau"
+
+# Interactive pop-up panel for Today/Yesterday task list and quick-add
+[[panel]]
+id = "panel"
+entry = "panel.luau"
+width = 480
+height = 600

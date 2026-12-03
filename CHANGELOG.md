@@ -4,6 +4,15 @@ All notable changes to the **Super Productivity Noctalia v5 Plugin** (`superprod
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] - 2026-12-04
+
+### Added
+- **Desktop Sticky Note Widget (`[[desktop_widget]]`, `id = "sticky_note"`):** Passive, read-only wallpaper sticky note (`desktop_widget.luau`) synced continuously in the background via `service.luau` (`snapshot_json`), displaying Today's header + live logged total, a highlighted active-task callout with dynamic 1-second timer ticking (`desktopWidget.setWantsSecondTicks`), up to 8 deduplicated queued tasks with `OVERDUE` indicators and `+N more` overflow, and connecting/offline/empty states using Noctalia theme roles (`noctalia.getColor`).
+- **Desktop widget test coverage:** Added `desktopWidget` mock to `tests/helpers/run-noctalia-lua.mjs` and contract, behavioral, startup, and abuse-case tests in `tests/desktop-sticky-note.test.mjs`.
+
+### Security
+- Bounded untrusted `snapshot_json` payload decoding in `desktop_widget.luau` (`MAX_SNAPSHOT_BYTES = 524288`) and capped per-tick queued row allocation to prevent memory spikes during 1-second timer updates.
+
 ## [1.0.0] - 2026-12-01
 
 ### Added

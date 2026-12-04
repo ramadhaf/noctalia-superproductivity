@@ -1,64 +1,60 @@
-# Implementation Plan: Desktop Sticky Note Widget (V1)
-
-Source spec: `spec/SPEC-desktop-sticky-note.md`
+# Implementation Plan: Release v1.1.1 (Bug Fixes, Security Hardening & UI Refactor)
 
 ## Overview
 
-Add a passive, read-only "sticky note" Noctalia desktop widget (`desktop_widget.luau`) registered via `[[desktop_widget]]` in `plugin.toml`. It consumes `snapshot_json` published continuously in the background by `service.luau`, renders a theme-native (`noctalia.getColor`) sticky-note card of Today's active task + queued tasks, and enables `desktopWidget.setWantsSecondTicks(true)` only while a timer is actively running.
+Package the completed `v1.1.0` code-review remediation and security-hardening work into clean, verifiable atomic commits, update release documentation (`CHANGELOG.md` and `README.md`), bump `plugin.toml` to `1.1.1`, and tag `v1.1.1` following the project's SemVer and Keep a Changelog conventions.
 
-## Architecture Decisions
+## Architecture & Release Decisions
 
-- **Zero backend/service changes:** `service.luau` already polls Super Productivity in the background as a headless `[[service]]` and publishes `snapshot_json` containing `connected`, `lastError`, `polledAtMs`, `activeTask`, and `today` (`queued`, `loggedTotalMs`, `queuedCount`). `desktop_widget.luau` simply subscribes with `noctalia.state.watch("snapshot_json", ...)` and reads initial state on startup.
-- **Dynamic second ticks:** `desktopWidget.setWantsSecondTicks(isActiveRunning)` is toggled on every snapshot update so `update()` ticks the active task's `HH:MM:SS` clock and Today's logged total only while a timer is running, keeping idle/offline CPU usage at zero.
-- **Fail-fast manifest lint:** Register `[[desktop_widget]]` and a minimal valid `desktop_widget.luau` stub (or full contract) early in Task 1 so `noctalia plugins lint .` validates the manifest schema immediately.
-- **Strict passive boundary:** `desktop_widget.luau` never calls `noctalia.http`, never hardcodes hex colors, and never renders interactive controls (`ui.button`, `ui.input`, `onClick`).
+- **Patch version bump (`1.1.0` → `1.1.1`):** All changes are backwards-compatible bug fixes, security hardening, and internal module refactoring with zero breaking manifest/API/IPC changes.
+- **Atomic commits that stay green:** Split the uncommitted working tree into logical commits (`fix:` / `security:` vs `refactor:`) rather than a single monolithic commit, verifying `node --test` passes before finalizing.
+- **Dedicated release commit:** Match `v1.1.0` (`e63e8ba`) by keeping `plugin.toml`, `CHANGELOG.md`, and `README.md` release prep in a standalone `chore(release): prepare v1.1.1` commit tagged with annotated tag `v1.1.1`.
+- **No unrequested push:** Do not push commits or tags to `origin` until explicitly approved by the human.
 
 ## Dependency Graph
 
 ```text
-Task 1: Harness desktopWidget mock + plugin.toml [[desktop_widget]] + contract tests
+Task 1: Split working tree into clean atomic commits (fix/security + refactor/docs)
     │
     ▼
-Task 2: desktop_widget.luau full implementation + behavioral tests
+Checkpoint 1: Working Tree Clean & All Tests Pass
     │
     ▼
-Checkpoint: Core Feature Verified (node --test + noctalia plugins lint .)
+Task 2: Update README.md and add [1.1.1] entry to CHANGELOG.md
     │
     ▼
-Task 3: Update README.md and AGENTS.md
+Task 3: Bump plugin.toml to 1.1.1, commit chore(release), and tag v1.1.1
     │
     ▼
-Checkpoint: Complete
+Checkpoint 2: Release v1.1.1 Verified & Ready to Push
 ```
 
 ## Task List
 
-### Phase 1: Foundation & Manifest Contract
-- [ ] Task 1: Add `desktopWidget` mock to test harness, register `[[desktop_widget]]` in `plugin.toml`, and add contract tests (`tasks/todo.md`)
+### Phase 1: Atomic Commits
+- [x] Task 1: Split current working tree changes into clean atomic commits (`tasks/todo.md`)
 
-### Phase 2: Desktop Sticky Note Implementation
-- [ ] Task 2: Implement `desktop_widget.luau` with all visual states, background `snapshot_json` watch, dynamic `setWantsSecondTicks`, and behavioral tests (`tasks/todo.md`)
+### Checkpoint 1: Commits Verified
+- [x] `git status --short` is clean
+- [x] `node --test` passes 25/25 tests and `noctalia plugins lint .` reports 0 errors, 0 warnings
 
-### Checkpoint: Core Feature Verified
-- [ ] `node --test` passes all existing + new tests
-- [ ] `noctalia plugins lint .` reports 0 errors and 0 warnings
+### Phase 2: Release Preparation
+- [x] Task 2: Update `README.md` (`lib/panel_rows.luau` reference) and add `## [1.1.1]` section to `CHANGELOG.md` (`tasks/todo.md`)
+- [x] Task 3: Bump `version = "1.1.1"` in `plugin.toml`, create `chore(release): prepare v1.1.1` commit, and create annotated tag `v1.1.1` (`tasks/todo.md`)
 
-### Phase 3: Documentation
-- [ ] Task 3: Document Desktop Sticky Note widget in `README.md` and `AGENTS.md` (`tasks/todo.md`)
-
-### Checkpoint: Complete
-- [ ] All acceptance criteria in `spec/SPEC-desktop-sticky-note.md` met
-- [ ] Ready for human review
+### Checkpoint 2: Release Ready
+- [x] `node --test` and `noctalia plugins lint .` pass on the tagged `v1.1.1` commit
+- [x] `git log -n 5 --oneline` and `git show --stat v1.1.1` reviewed and clean
+- [x] Awaiting human confirmation before `git push origin main --follow-tags`
 
 ## Risks and Mitigations
 
 | Risk | Impact | Mitigation |
-|---|---|---|
-| `noctalia plugins lint .` expects specific fields on `[[desktop_widget]]` (e.g., `name`, `description`) | Med | Validate manifest against `noctalia plugins lint .` in Task 1 before building UI |
-| Duplicate active task row when `activeTask` is also first in `today.queued` | Low | Filter `today.queued` by `tostring(item.id) ~= activeId` and verify in behavioral test |
-| Tabler glyph names (`pin`, `circle`, `player-play`, `clock-off`) differ on live Noctalia v5.6.0 | Low | Document in `README.md`'s live-verification list (matching existing widget practice) |
-| Long task titles or error strings overflow the 280px sticky note | Low | Pass all strings through `TimeUtil.sanitizeSingleLineText` and `TimeUtil.truncateUtf8` |
+|------|--------|------------|
+| Splitting `tests/noctalia-plugin.test.mjs` across commits breaks an intermediate commit | Med | Keep tightly coupled test + code changes together in each commit, or run `node --test` against staged state before committing |
+| Accidentally committing untracked scratch/temp files | Low | Inspect `git status --short` and `git diff --cached --stat` before every `git commit` |
+| `plugin.toml` version bump introduces lint warning | Low | Run `node --test` (which executes `noctalia plugins lint .`) after editing `plugin.toml` and before tagging |
 
 ## Open Questions
 
-None — all spec assumptions (8-task cap, 280px width, no new settings in V1) were approved.
+- After `v1.1.1` is committed and tagged locally, would you also like me to push `main` and the `v1.1.1` tag to `origin`?

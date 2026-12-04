@@ -68,5 +68,5 @@ noctalia plugins lint .
 ## Items to Verify Live on Noctalia v5.6.0 (`UNVERIFIED` in Docs)
 
 1. **`PATCH` support in `noctalia.http`**: `lib/api.luau` uses `method = "PATCH"` for `PATCH /tasks/:id` (`setTaskDone`). Verify toggling Done/Reopen works against Super Productivity.
-2. **Inline function callbacks on `ui.button`**: `panel.luau` passes closures to `onClick` on dynamic task-row buttons (`buildTaskRow`). Official docs confirm `onClick` accepts a callback function or global function name; verify closures survive re-renders on v5.6.0.
+2. **Inline function callbacks on `ui.button`**: `lib/panel_rows.luau` passes closures to `onClick` on dynamic task-row buttons (`buildTaskRow`). Official docs confirm `onClick` accepts a callback function or global function name; verify closures survive re-renders on v5.6.0.
 3. **Bar widget & desktop sticky note glyph names**: `widget.luau` uses Tabler glyph names `"clock"`, `"clock-off"`, `"player-play"`, and `"checklist"`; `desktop_widget.luau` uses `"pin"`, `"circle"`, `"player-play"`, and `"clock-off"` (`/usr/share/noctalia/assets/fonts/tabler.json`).

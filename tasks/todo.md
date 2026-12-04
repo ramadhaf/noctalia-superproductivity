@@ -1,86 +1,86 @@
-# Tasks: Desktop Sticky Note Widget (V1)
+# Tasks: Release v1.1.1
 
-Source plan: `tasks/plan.md` | Source spec: `spec/SPEC-desktop-sticky-note.md`
+Source plan: `tasks/plan.md`
 
-## Task 1: Add `desktopWidget` test mock, register `[[desktop_widget]]` in `plugin.toml`, and add contract tests
+## Task 1: Split working tree into clean atomic commits
 
-**Description:** Extend `tests/helpers/run-noctalia-lua.mjs` with a deterministic `_G.desktopWidget` mock (`render`, `setWantsSecondTicks`, render counter), register `[[desktop_widget]]` (`id = "sticky_note"`, `entry = "desktop_widget.luau"`) in `plugin.toml` with a minimal valid `desktop_widget.luau` bootstrap, and add contract tests in `tests/noctalia-plugin.test.mjs` enforcing manifest validity, zero hardcoded hex colors, zero `noctalia.http` calls, and zero interactive controls.
+**Description:** Organize the current uncommitted remediation and hardening changes into clean, self-contained atomic commits: (1) bug fixes and security hardening (`service.luau`, `lib/day_view.luau`, `lib/api.luau`, and their corresponding tests), and (2) UI refactoring, lifecycle/performance fixes, and project-map docs (`lib/ui_shared.luau`, `lib/panel_rows.luau`, `panel.luau`, `widget.luau`, `desktop_widget.luau`, `AGENTS.md`, test harness/UI tests, and `tasks/`).
 
 **Acceptance criteria:**
-- [x] `tests/helpers/run-noctalia-lua.mjs` exposes `_G.desktopWidget.render(tree)` and `_G.desktopWidget.setWantsSecondTicks(bool)` backed by `_G._test_host.desktopWidget`.
-- [x] `plugin.toml` declares `[[desktop_widget]]` with `id = "sticky_note"`, `name`, `description`, and `entry = "desktop_widget.luau"`.
-- [x] `tests/noctalia-plugin.test.mjs` asserts `[[desktop_widget]]` exists, entry script resolves, and `desktop_widget.luau` has no hardcoded hex colors, no `noctalia.http`, and no `onClick`/`ui.button`/`ui.input`.
+- [x] Each commit has a clear conventional commit message (`fix:` / `refactor:`) describing *what* changed and *why*.
+- [x] `git status --short` is completely clean after committing.
+- [x] Every commit leaves `node --test` passing.
 
 **Verification:**
 - [x] Tests pass: `node --test`
 - [x] Lint succeeds: `noctalia plugins lint .` (0 errors, 0 warnings)
+- [x] Git check: `git log -n 4 --stat`
 
 **Dependencies:** None
 
 **Files likely touched:**
-- `tests/helpers/run-noctalia-lua.mjs`
-- `plugin.toml`
-- `desktop_widget.luau`
-- `tests/noctalia-plugin.test.mjs`
+- `service.luau`, `lib/day_view.luau`, `lib/api.luau`
+- `lib/ui_shared.luau`, `lib/panel_rows.luau`, `panel.luau`, `widget.luau`, `desktop_widget.luau`
+- `tests/noctalia-plugin.test.mjs`, `tests/helpers/run-noctalia-lua.mjs`, `AGENTS.md`
 
-**Estimated scope:** Medium (4 files)
+**Estimated scope:** Medium (staging/committing existing working tree)
 
 ---
 
-## Task 2: Implement `desktop_widget.luau` sticky note UI, background sync, and behavioral tests
+## Checkpoint 1: Commits Verified
+- [x] `git status --short` is empty
+- [x] `node --test` passes 100% of tests (25/25)
+- [x] `noctalia plugins lint .` reports 0 errors and 0 warnings
 
-**Description:** Implement the full passive sticky-note desktop widget in `desktop_widget.luau` using `noctalia.getColor` theme roles, `TimeUtil` formatting/sanitization, background `snapshot_json` state watching, and dynamic `desktopWidget.setWantsSecondTicks(bool)`. Add comprehensive behavioral tests in `tests/noctalia-plugin.test.mjs` covering all visual states, background list updates, active-task deduplication, overdue badges, `+N more` overflow truncation, and second-tick live clock updates.
+---
+
+## Task 2: Update `README.md` and `CHANGELOG.md` for `v1.1.1`
+
+**Description:** Update `README.md`'s live-verification note to reference `lib/panel_rows.luau` (`buildTaskRow`) where task-row button closures now live, and add a `## [1.1.1] - 2026-12-04` section to `CHANGELOG.md` following Keep a Changelog (`Fixed`, `Changed`, `Security`).
 
 **Acceptance criteria:**
-- [x] Renders connecting, offline (with sanitized error), empty-day (`"All clear for today"`), idle queued list, and active+queued states without duplicating the active task in the queued list.
-- [x] Displays up to 8 queued tasks with `OVERDUE` indicator when `item.isOverdue == true`, plus a `+N more` footer when more than 8 queued tasks exist.
-- [x] Background updates to `noctalia.state.set("snapshot_json", ...)` immediately re-render the sticky note without any user interaction.
-- [x] `desktopWidget.setWantsSecondTicks(true)` is enabled only when `snapshot.connected` and `snapshot.activeTask ~= nil`; `update()` advances the live `HH:MM:SS` clock and Today's logged total while active, and does not needlessly re-render when idle/offline.
+- [x] `README.md` accurately references `lib/panel_rows.luau` for `buildTaskRow`.
+- [x] `CHANGELOG.md` has a `## [1.1.1] - 2026-12-04` section summarizing the bug fixes (`quickAddSuccessSeq` leak, active subtask double-count), refactors (`lib/ui_shared.luau`, `lib/panel_rows.luau`, single-render startup/open, dynamic panel second ticks, `cmdSeq` seeding), and security hardening (absolute token paths, 4 MB HTTP response cap, 16 KB command cap, canonical sender dedup, 512 KB snapshot cap across all UIs).
 
 **Verification:**
-- [x] Tests pass: `node --test`
-- [x] Lint succeeds: `noctalia plugins lint .` (0 errors, 0 warnings)
+- [x] Manual check: `git diff README.md CHANGELOG.md` matches Keep a Changelog format
 
 **Dependencies:** Task 1
 
 **Files likely touched:**
-- `desktop_widget.luau`
-- `tests/noctalia-plugin.test.mjs`
+- `README.md`
+- `CHANGELOG.md`
 
 **Estimated scope:** Small (2 files)
 
 ---
 
-## Checkpoint: Core Feature Verified
-- [x] `node --test` passes 100% of tests
-- [x] `noctalia plugins lint .` reports 0 errors and 0 warnings
-- [x] All functional acceptance criteria in `spec/SPEC-desktop-sticky-note.md` are verified by automated tests
+## Task 3: Bump `plugin.toml` to `1.1.1`, commit release, and tag `v1.1.1`
 
----
-
-## Task 3: Document Desktop Sticky Note widget in `README.md` and `AGENTS.md`
-
-**Description:** Update `README.md` to document the new Desktop Sticky Note widget (including how to add it and live-verification glyph names `"pin"`, `"circle"`, `"player-play"`, `"clock-off"`) and update `AGENTS.md`'s Project Map and conventions to include `desktop_widget.luau` and `[[desktop_widget]]`.
+**Description:** Bump `version = "1.1.1"` in `plugin.toml`, run full tests and `noctalia plugins lint .`, commit `plugin.toml`, `CHANGELOG.md`, `README.md` (and updated `tasks/`), as `chore(release): prepare v1.1.1`, and create annotated git tag `v1.1.1`.
 
 **Acceptance criteria:**
-- [x] `README.md` describes the Desktop Sticky Note widget in Features and lists its Tabler glyph names in the live-verification section.
-- [x] `AGENTS.md` includes `desktop_widget.luau` in the Project Map and notes its passive, read-only `snapshot_json` consumer role.
+- [x] `plugin.toml` declares `version = "1.1.1"`.
+- [x] Release commit `chore(release): prepare v1.1.1` is created with clean working tree.
+- [x] Annotated tag `v1.1.1` points to the release commit.
 
 **Verification:**
 - [x] Tests pass: `node --test`
-- [x] Lint succeeds: `noctalia plugins lint .`
+- [x] Lint succeeds: `noctalia plugins lint .` (0 errors, 0 warnings)
+- [x] Git check: `git show --stat v1.1.1` and `git status --short`
 
 **Dependencies:** Task 2
 
 **Files likely touched:**
+- `plugin.toml`
+- `CHANGELOG.md`
 - `README.md`
-- `AGENTS.md`
 
-**Estimated scope:** Small (2 files)
+**Estimated scope:** Small (3 files)
 
 ---
 
-## Checkpoint: Complete
+## Checkpoint 2: Release v1.1.1 Complete
 - [x] All tasks checked off
-- [x] `node --test` and `noctalia plugins lint .` pass with 0 errors and 0 warnings
-- [x] Working tree diff reviewed and clean
+- [x] `node --test` and `noctalia plugins lint .` pass on tag `v1.1.1`
+- [x] Ready for human approval to push `main` and `v1.1.1` to `origin`

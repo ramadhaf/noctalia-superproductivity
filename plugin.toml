@@ -6,7 +6,7 @@
 
 id = "superproductivity/widget"
 name = "Super Productivity"
-version = "1.1.0"
+version = "1.1.1"
 # plugin_api = 47 covers require() (>=22), argv runAsync (>=24), noctalia.getColor() (>=31), and secret = true (>=47).
 plugin_api = 47
 author = "superproductivity"

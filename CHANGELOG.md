@@ -4,6 +4,21 @@ All notable changes to the **Super Productivity Noctalia v5 Plugin** (`superprod
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.0] - 2026-12-04
+
+### Added
+- **4-Step Read-Only Connection Probe (`service.luau`, `lib/panel_diagnostics.luau`, `panel.luau`):** Added a **Test** button in both the Error Log view and disconnected screen that runs `API URL` → `API Token` → `GET /health` → `Auth /current` with per-step PASS/FAIL verdicts and millisecond latencies (`noctalia.nowMs()`), skipping `Auth /current` when `/health` fails and guarding against stale overlapping callbacks (`probeGeneration`) and duplicate clicks while running.
+- **Live Poll & Mutation Telemetry Strip (`service.luau`, `lib/panel_diagnostics.luau`):** Displays `Last poll` age & duration (ms), scheduled poll interval, active 429/503 backoff, token source (`config` | `file` | `missing`), and last mutation action & duration (ms) directly inside the Error Log view.
+- **One-Click Diagnostics Bundle Copy (`lib/error_log.luau`, `panel.luau`):** Enriched `ErrorLog.formatForClipboard` so all **Copy** buttons include `[Diagnostics]` and `[Probe]` sections above the newest-first error entries (UTF-8-safe 16 KB cap).
+- **Test coverage:** Added deterministic `noctalia.nowMs()` shim to `tests/helpers/run-noctalia-lua.mjs` and unit, security, service, and panel tests (32/32 passing).
+
+### Changed
+- **Panel UI modularization (`lib/panel_diagnostics.luau`, `panel.luau`):** Extracted Error Log, telemetry strip, and connection probe UI builders into `lib/panel_diagnostics.luau`, shrinking `panel.luau` from 783 to 705 lines.
+- **Token source tracking (`lib/api.luau`):** Added `Api.resolveTokenWithSource` returning `(token, "config" | "file" | "missing")` while keeping `Api.resolveToken` backward-compatible.
+
+### Security
+- **Defense-in-depth diagnostics redaction & bounds (`lib/error_log.luau`, `service.luau`, `lib/panel_diagnostics.luau`):** Stripped URL paths/credentials via `ErrorLog.sanitizeEndpoint`, exposed only `tokenSource` (never token values or home paths), rejected control-character tokens in probe step 2, redacted `Bearer`/`Basic` credentials at both the service and panel UI boundaries, and bounded probe step rendering/formatting to `MAX_PROBE_STEPS` (8).
+
 ## [1.2.0] - 2026-12-04
 
 ### Added

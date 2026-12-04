@@ -32,6 +32,7 @@ Standalone Noctalia v5 Luau plugin (`id = "superproductivity/widget"`, `plugin_a
 - `lib/time_util.luau` — Stateless O(N) string trimming, UTF-8 truncation, control-char/URL/Bearer guards, and noon-anchored local date arithmetic (avoids DST drift).
 - `lib/ui_shared.luau` — Shared UI helpers (`decodeSnapshot` with 512 KB cap, `themeColors`, `isActiveRunning`, `computeLiveDeltaMs`) reused by `panel.luau`, `widget.luau`, and `desktop_widget.luau`.
 - `lib/panel_rows.luau` — Task row and expandable drawer UI builders (progress bars, tag chips, subtasks, defer, two-click delete) used by `panel.luau`.
+- `lib/panel_diagnostics.luau` — Error Log view, live poll/mutation telemetry strip, and 4-step PASS/FAIL connection probe card UI builders used by `panel.luau`.
 - `translations/en.json` — Localized `label_key` and `description_key` strings for every `[[setting]]` in `plugin.toml`.
 - `tests/noctalia-plugin.test.mjs` — Contract, behavioral, security, and lint tests.
 - `tests/helpers/run-noctalia-lua.mjs` — Fake Noctalia host (`noctalia`, `barWidget`, `panel`, `ui`, relative `require`) for executing real `*.luau` modules under Lua.

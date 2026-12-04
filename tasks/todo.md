@@ -1,50 +1,51 @@
-# Tasks: Error Log & Copy Button
+# Tasks: Diagnostics Bundle, Connection Probe & Poll Telemetry
 
 Source plan: `tasks/plan.md`  
-Source spec: `spec/SPEC-error-log-copy.md`
+Source spec: `spec/SPEC-diagnostics-probe.md`
 
-## Task 1: Implement `lib/error_log.luau` and unit tests
+## Task 1: Add token-source resolution and diagnostics/probe clipboard formatting
 
-**Description:** Create the pure Lua 5.5 + Luau-compatible helper module `lib/error_log.luau` implementing the 25-entry rolling error buffer (`push`), consecutive duplicate collapsing (`count` + `lastTs`), O(N) secret redaction (`redactSecrets` for both active tokens and `Bearer <token>` segments), and 16 KB-capped plain-text clipboard formatting (`formatForClipboard`). Add unit and security tests in `tests/noctalia-plugin.test.mjs`.
+**Description:** Add `Api.resolveTokenWithSource(configuredToken)` to `lib/api.luau` returning `(token, "config" | "file" | "missing")` while keeping `Api.resolveToken` backward-compatible. Add `ErrorLog.sanitizeEndpoint(rawUrl)` (returning `scheme://host[:port]` only, stripping userinfo/path/query/fragment) and extend `ErrorLog.formatForClipboard(entries, meta)` to emit sanitized `[Diagnostics]` and `[Probe]` sections when `meta.diagnostics` is provided, preserving redaction and the UTF-8-safe 16 KB cap. Add unit and security tests in `tests/noctalia-plugin.test.mjs`.
 
 **Acceptance criteria:**
-- [x] `ErrorLog.push(entries, item, activeToken)` caps `entries` at 25 (dropping oldest), collapses consecutive identical `(source, method, endpoint, status, message)` entries by incrementing `count` and updating `lastTs`, and sanitizes/redacts `message` (max 300 chars).
-- [x] `ErrorLog.redactSecrets(text, activeToken)` redacts literal `activeToken` occurrences (including Lua pattern magic chars like `%`, `-`, `.`) and case-insensitive `Bearer <token>` substrings to `[REDACTED]`.
-- [x] `ErrorLog.formatForClipboard(entries, meta)` formats entries newest-first with header metadata, falls back cleanly when `entries` is empty with `meta.lastError`, and caps total output at 16 KB.
+- [x] `Api.resolveTokenWithSource` returns `"config"`, `"file"`, or `"missing"` accurately and `Api.resolveToken` continues returning the token string unchanged.
+- [x] `ErrorLog.sanitizeEndpoint` strips `user:pass@`, paths, queries, and fragments (e.g., `http://u:p@127.0.0.1:3876/a?k=v` → `http://127.0.0.1:3876`) and returns `"invalid"` for non-HTTP URLs.
+- [x] `ErrorLog.formatForClipboard` formats `[Diagnostics]` and `[Probe]` sections when `meta.diagnostics` is present, redacts secrets in probe details, stays backward-compatible when `meta.diagnostics` is nil, and enforces the 16 KB UTF-8-safe cap.
 
 **Verification:**
 - [x] Tests pass: `node --test`
 - [x] Lint succeeds: `noctalia plugins lint .`
-- [x] Manual check: Verify `lib/error_log.luau` starts with `--!nonstrict` and uses relative `require("./time_util.luau")`
+- [x] Manual check: Confirm no home-directory path or raw token can appear in formatted diagnostics output
 
 **Dependencies:** None
 
 **Files likely touched:**
+- `lib/api.luau`
 - `lib/error_log.luau`
 - `tests/noctalia-plugin.test.mjs`
 
-**Estimated scope:** Small (2 files)
+**Estimated scope:** Small (3 files)
 
 ---
 
-## Task 2: Enrich API errors and integrate rolling error log in `service.luau`
+## Task 2: Track diagnostics/latencies and implement 4-step `test_connection` probe in `service.luau`
 
-**Description:** Attach `method` and `endpoint` fields to error tables returned by `lib/api.luau`'s `request(...)`, and wire `lib/error_log.luau` into `service.luau` to record health, poll (`poll:current`, `poll:tasks`, `poll:tags`), mutation, and `quick_add` parse errors into `state.errorLog`. Publish `errorLog` inside `snapshot_json` and handle `action = "clear_error_log"` on `panel_cmd_json`. Add service behavioral tests.
+**Description:** Add a deterministic `noctalia.nowMs()` shim to `tests/helpers/run-noctalia-lua.mjs`. Update `service.luau` to measure poll and mutation durations via `noctalia.nowMs()`, track `tokenSource`, `pollIntervalMs`, `lastPollDurationMs`, `lastMutationAction`/`lastMutationDurationMs`, and publish `diagnostics` inside `snapshot_json`. Implement `action = "test_connection"` running the 4 sequential read-only steps (`url`, `token`, `health`, `auth`) with `probeGeneration` stale-callback guarding and secret redaction. Add service behavioral tests.
 
 **Acceptance criteria:**
-- [x] `lib/api.luau` error tables include `method` and `endpoint` (path only, never full URL/token) while preserving existing `status` and `message` fields.
-- [x] `service.luau` appends structured, token-redacted entries to `state.errorLog` on health, poll, mutation, and quick-add errors, and publishes `errorLog` in `snapshot_json`.
-- [x] A subsequent successful poll clears `state.lastError` while preserving `state.errorLog`; sending `clear_error_log` over `panel_cmd_json` clears both `state.errorLog` and `state.lastError` and publishes a fresh snapshot.
+- [x] `snapshot.diagnostics` publishes `apiEndpoint` (host:port only), `tokenSource`, `pollIntervalMs`, `rateLimitBackoffMs`, `pollInFlight`, `lastPollDurationMs`, `lastMutationAction`/`lastMutationDurationMs`, `taskCount`, `tagCount`, and `probe`.
+- [x] `test_connection` runs `url` → `token` → `health` → `auth`, skips `auth` with `"Skipped (health failed)"` when `/health` fails, and redacts any echoed secret token in step details.
+- [x] Overlapping probes or `onConfigChanged` increment `probeGeneration` so stale callbacks are ignored.
 
 **Verification:**
 - [x] Tests pass: `node --test`
 - [x] Lint succeeds: `noctalia plugins lint .`
-- [x] Manual check: Confirm no raw Bearer token appears anywhere in `snapshot_json` even if an HTTP error body echoes the token
+- [x] Manual check: Confirm `snapshot_json` never leaks raw tokens or URL credentials during probe failures
 
 **Dependencies:** Task 1
 
 **Files likely touched:**
-- `lib/api.luau`
+- `tests/helpers/run-noctalia-lua.mjs`
 - `service.luau`
 - `tests/noctalia-plugin.test.mjs`
 
@@ -52,21 +53,21 @@ Source spec: `spec/SPEC-error-log-copy.md`
 
 ---
 
-## Checkpoint 1: Core Error Capture & Redaction Verified
+## Checkpoint 1: Diagnostics Capture & 4-Step Probe Verified
 - [x] `node --test` passes all unit, contract, and service behavioral tests
 - [x] `noctalia plugins lint .` exits 0 with 0 errors and 0 warnings
-- [x] Error capture, deduplication, redaction, and `clear_error_log` work end-to-end in the service
+- [x] Poll/mutation telemetry, sanitized diagnostics, and 4-step probe work end-to-end in `service.luau`
 
 ---
 
-## Task 3: Bump `plugin_api = 56` and build Error Log & Copy UI in `panel.luau`
+## Task 3: Extract `lib/panel_diagnostics.luau` and wire telemetry, Test probe & Copy bundle in `panel.luau`
 
-**Description:** Bump `plugin_api = 56` in `plugin.toml` for native `noctalia.copyToClipboard(text, "text/plain")`, add a `noctalia.copyToClipboard` spy/shim to `tests/helpers/run-noctalia-lua.mjs`, and implement the compact header Error Log toggle (with count badge), inline scrollable Error Log view (**Copy**, **Clear**, **Close**), direct **Copy** button on the connected error strip, and **Copy** + **Log (N)** controls on the disconnected screen in `panel.luau` with brief `"Copied"` feedback. Add panel behavioral and contract tests.
+**Description:** Create `lib/panel_diagnostics.luau` owning the Error Log view, compact poll/mutation telemetry strip, and 4-step PASS/FAIL probe card (zero hardcoded hex colors, zero `noctalia.http` calls, bounded step/entry rendering). Refactor `panel.luau` to delegate Error Log rendering to `lib/panel_diagnostics.luau`, add **Test** buttons (`error-log-test` and `offline-test-connection`) dispatching `test_connection`, render probe results on both connected Error Log and disconnected screens, and pass `snapshot.diagnostics` into `ErrorLog.formatForClipboard` on Copy. Add panel behavioral and contract tests.
 
 **Acceptance criteria:**
-- [x] `plugin.toml` declares `plugin_api = 56` and `panel.luau` uses `noctalia.copyToClipboard(text, "text/plain")` guarded by `type(...) == "function"` with zero hardcoded hex colors and zero `noctalia.http` calls.
-- [x] Connected view keeps the default cockpit layout uncluttered when collapsed, exposes a header Error Log toggle (showing count when non-empty) and a direct **Copy** button on `error-strip`, and renders newest-first entries with **Copy** / **Clear** / **Close** when expanded.
-- [x] Disconnected view exposes **Copy** and **Log (N)** controls; clicking **Copy** copies the formatted redacted log and displays brief `"Copied"` feedback; clicking **Clear** sends `clear_error_log` on `panel_cmd_json`.
+- [x] Error Log view renders the live telemetry strip (`Last poll`, poll duration ms, interval, backoff when >0, token source, last action latency) and a **Test** button (`"Testing…"` while running).
+- [x] Both the Error Log view and disconnected screen expose **Test** and render the 4-step PASS/FAIL probe card with ms latencies and sanitized details.
+- [x] Clicking **Copy** copies the full `[Diagnostics]` + `[Probe]` + error log bundle via `noctalia.copyToClipboard(text, "text/plain")`, and `panel.luau` shrinks compared to its pre-extraction 783-line size.
 
 **Verification:**
 - [x] Tests pass: `node --test`
@@ -76,23 +77,22 @@ Source spec: `spec/SPEC-error-log-copy.md`
 **Dependencies:** Task 2
 
 **Files likely touched:**
-- `plugin.toml`
+- `lib/panel_diagnostics.luau`
 - `panel.luau`
-- `tests/helpers/run-noctalia-lua.mjs`
 - `tests/noctalia-plugin.test.mjs`
 
-**Estimated scope:** Medium (4 files)
+**Estimated scope:** Medium (3 files)
 
 ---
 
-## Task 4: Update project docs and spec status
+## Task 4: Update project documentation and spec status
 
-**Description:** Update `AGENTS.md` to reflect `plugin_api = 56` and add `lib/error_log.luau` to the Project Map, update `README.md` with the Error Log & Copy feature and live-verification notes, and mark `spec/SPEC-error-log-copy.md` as `Status: implemented`.
+**Description:** Add `lib/panel_diagnostics.luau` to the Project Map in `AGENTS.md`, document the Diagnostics Bundle, Test Connection probe, and Poll Telemetry strip in `README.md`, and mark `spec/SPEC-diagnostics-probe.md` as `Status: implemented`.
 
 **Acceptance criteria:**
-- [x] `AGENTS.md` documents `plugin_api = 56` (including `noctalia.copyToClipboard`) and lists `lib/error_log.luau` in the Project Map.
-- [x] `README.md` documents the Error Log & Copy button and notes live-verification items for `noctalia.copyToClipboard` / new Tabler glyphs.
-- [x] `spec/SPEC-error-log-copy.md` has `Status: implemented`.
+- [x] `AGENTS.md` lists `lib/panel_diagnostics.luau` in the Project Map.
+- [x] `README.md` documents the diagnostics bundle, connection probe, and telemetry strip.
+- [x] `spec/SPEC-diagnostics-probe.md` has `Status: implemented`.
 
 **Verification:**
 - [x] Tests pass: `node --test`
@@ -104,14 +104,14 @@ Source spec: `spec/SPEC-error-log-copy.md`
 **Files likely touched:**
 - `AGENTS.md`
 - `README.md`
-- `spec/SPEC-error-log-copy.md`
+- `spec/SPEC-diagnostics-probe.md`
 
 **Estimated scope:** Small (3 files)
 
 ---
 
 ## Checkpoint 2: Feature Complete & Ready for Review
-- [x] All acceptance criteria in `spec/SPEC-error-log-copy.md` are satisfied
+- [x] All acceptance criteria in `spec/SPEC-diagnostics-probe.md` are satisfied
 - [x] `node --test` passes 100% of tests and `noctalia plugins lint .` reports 0 errors, 0 warnings
 - [x] `widget.luau` and `desktop_widget.luau` remain unchanged
 - [x] Review with human before committing

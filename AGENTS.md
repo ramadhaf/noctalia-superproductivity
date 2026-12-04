@@ -1,9 +1,9 @@
 # Project: noctalia-superproductivity
 
-Standalone Noctalia v5 Luau plugin (`id = "superproductivity/widget"`, `plugin_api = 47`, verified on Noctalia v5.6.0) for [Super Productivity](https://super-productivity.com/)'s local REST API (`http://127.0.0.1:3876`).
+Standalone Noctalia v5 Luau plugin (`id = "superproductivity/widget"`, `plugin_api = 56`, verified on Noctalia v5.6.0) for [Super Productivity](https://super-productivity.com/)'s local REST API (`http://127.0.0.1:3876`).
 
 ## Tech Stack
-- **Runtime:** Noctalia v5 Luau VM (`plugin_api = 47`: relative `require()`, argv `runAsync`, `noctalia.getColor()`, `secret = true` settings)
+- **Runtime:** Noctalia v5 Luau VM (`plugin_api = 56`: relative `require()`, argv `runAsync`, `noctalia.getColor()`, `secret = true` settings, `noctalia.copyToClipboard()`)
 - **Language:** Standard Lua/Luau-compatible subset (`--!nonstrict`) — code must run identically in Noctalia's Luau VM and local Lua 5.5 behavioral tests
 - **Manifest & i18n:** `plugin.toml` + `translations/en.json`
 - **Tests:** Node built-in test runner (`node:test`) driving Lua via `tests/helpers/run-noctalia-lua.mjs`, plus `noctalia plugins lint`
@@ -20,13 +20,14 @@ Standalone Noctalia v5 Luau plugin (`id = "superproductivity/widget"`, `plugin_a
 > Edits to `.luau` files hot-reload automatically in Noctalia; edits to `plugin.toml` require reloading Noctalia's configuration.
 
 ## Project Map
-- `plugin.toml` — Plugin metadata, `plugin_api = 47`, `[[setting]]` definitions, and `[[service]]`/`[[widget]]`/`[[panel]]`/`[[desktop_widget]]` entries (`480×600` panel + `sticky_note` desktop widget).
+- `plugin.toml` — Plugin metadata, `plugin_api = 56`, `[[setting]]` definitions, and `[[service]]`/`[[widget]]`/`[[panel]]`/`[[desktop_widget]]` entries (`480×600` panel + `sticky_note` desktop widget).
 - `service.luau` — Headless `[[service]]` owning polling, token discovery, REST mutations, 429/503 exponential backoff, IPC (`onIpc`), and publishing `snapshot_json` via `noctalia.state`. Watches `panel_cmd_json` and `widget_cmd_json`.
 - `widget.luau` — Thin `[[widget]]` bar entry using imperative `barWidget.*` (`setGlyph`/`setText`/`setTooltip`) and `noctalia.togglePanel()`.
 - `desktop_widget.luau` — Passive, read-only `[[desktop_widget]]` wallpaper sticky note (`desktopWidget.render`, dynamic `setWantsSecondTicks`) synced continuously in the background via `snapshot_json`.
 - `panel.luau` — Declarative `[[panel]]` cockpit UI (`panel.render`, `ui.*`): active focus banner, Today/Yesterday & Queued/Done views, Quick-Add + live preview pills, tag filter bar, dense task rows with progress bars, and single-row expandable drawer (subtasks, defer, two-click delete).
 - `lib/api.luau` — REST client over `noctalia.http` + `noctalia.json`, token resolution (`$XDG_CONFIG_HOME/superProductivity/local-rest-api-token`), URL & Bearer-token guards, and stop-before-mutate safety.
 - `lib/day_view.luau` — Single-pass Today/Yesterday partitioning, overdue rollover, subtask deduplication (prevents 2x logged time), tag/subtask resolution, and active-first sorting.
+- `lib/error_log.luau` — In-memory 25-entry rolling error log with consecutive duplicate collapsing, O(N) token/Bearer/Basic secret redaction, and UTF-8-safe 16 KB plain-text clipboard formatter.
 - `lib/quick_add.luau` — Quick-Add parser (`#tag`, `~30m`/`30m`/`1.5h`/`1h30m`, `@today`/`@tomorrow`/`@YYYY-MM-DD`) with 24h duration cap and 2048-byte input cap.
 - `lib/time_util.luau` — Stateless O(N) string trimming, UTF-8 truncation, control-char/URL/Bearer guards, and noon-anchored local date arithmetic (avoids DST drift).
 - `lib/ui_shared.luau` — Shared UI helpers (`decodeSnapshot` with 512 KB cap, `themeColors`, `isActiveRunning`, `computeLiveDeltaMs`) reused by `panel.luau`, `widget.luau`, and `desktop_widget.luau`.

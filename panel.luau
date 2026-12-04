@@ -9,6 +9,7 @@
 --   https://docs.noctalia.dev/development/plugins/declarative-ui (panel.render, ui.*, uncontrolled ui.input, key prop)
 --   https://docs.noctalia.dev/development/plugins/runtime-api (noctalia.state, noctalia.getColor >= plugin_api 31)
 
+local ErrorLog = require("./lib/error_log.luau")
 local PanelRows = require("./lib/panel_rows.luau")
 local QuickAdd = require("./lib/quick_add.luau")
 local TimeUtil = require("./lib/time_util.luau")
@@ -21,6 +22,9 @@ local statusTab = "queued"
 local selectedTagId = nil
 local expandedTaskId = nil
 local pendingDeleteTaskId = nil
+local showErrorLog = false
+local copyFeedbackText = nil
+local copyFeedbackUntil = 0
 local quickAddDraft = ""
 local inputResetRev = 0
 local lastQuickAddSuccessSeq = 0
@@ -152,8 +156,168 @@ end
 
 local renderPanel
 
+local function getErrorLogList()
+	if type(snapshot) == "table" and type(snapshot.errorLog) == "table" then
+		return snapshot.errorLog
+	end
+	return {}
+end
+
+local function hasActiveCopyFeedback()
+	return copyFeedbackUntil > os.time()
+end
+
+local function wantsSecondTicks()
+	return UiShared.isActiveRunning(snapshot) or hasActiveCopyFeedback()
+end
+
+local function getCopyButtonText()
+	if copyFeedbackText ~= nil and hasActiveCopyFeedback() then
+		return copyFeedbackText
+	end
+	return "Copy"
+end
+
 function onRefreshClicked()
 	sendCommand({ action = "refresh" })
+end
+
+function onToggleErrorLog()
+	showErrorLog = not showErrorLog
+	renderPanel()
+end
+
+function onCloseErrorLog()
+	showErrorLog = false
+	renderPanel()
+end
+
+function onClearErrorLogClicked()
+	sendCommand({ action = "clear_error_log" })
+end
+
+function onCopyErrorLogClicked()
+	local entries = getErrorLogList()
+	local formatted = ErrorLog.formatForClipboard(entries, {
+		connected = (type(snapshot) == "table" and snapshot.connected == true),
+		lastError = (type(snapshot) == "table" and snapshot.lastError) or "",
+	})
+	local copied = false
+	if type(noctalia.copyToClipboard) == "function" then
+		local ok, res = pcall(noctalia.copyToClipboard, formatted, "text/plain")
+		copied = ok and (res == true)
+	end
+	copyFeedbackText = copied and "Copied" or "Copy failed"
+	copyFeedbackUntil = os.time() + 2
+	if isOpen then
+		panel.setWantsSecondTicks(wantsSecondTicks())
+		renderPanel()
+	end
+end
+
+local function buildErrorLogView(errorLog, colors)
+	local toolbarButtons = {
+		ui.button({
+			key = "error-log-copy",
+			glyph = "copy",
+			text = getCopyButtonText(),
+			controlSize = "sm",
+			variant = "primary",
+			tooltip = "Copy error log",
+			onClick = "onCopyErrorLogClicked",
+		}),
+	}
+	if #errorLog > 0 then
+		table.insert(toolbarButtons, ui.button({
+			key = "error-log-clear",
+			glyph = "trash",
+			text = "Clear",
+			controlSize = "sm",
+			variant = "ghost",
+			tooltip = "Clear error log",
+			onClick = "onClearErrorLogClicked",
+		}))
+	end
+	table.insert(toolbarButtons, ui.button({
+		key = "error-log-close",
+		text = "Close",
+		controlSize = "sm",
+		variant = "ghost",
+		onClick = "onCloseErrorLog",
+	}))
+
+	local entryNodes = {}
+	if #errorLog == 0 then
+		table.insert(entryNodes, ui.label({
+			key = "error-log-empty",
+			text = "No errors recorded in this session.",
+			color = colors.onSurfaceMuted,
+		}))
+	else
+		local startIdx = math.max(1, #errorLog - ErrorLog.MAX_ENTRIES + 1)
+		for i = #errorLog, startIdx, -1 do
+			local entry = errorLog[i]
+			if type(entry) == "table" then
+				local metaParts = {}
+				local ts = TimeUtil.sanitizeSingleLineText(entry.ts, 32)
+				if ts ~= "" then
+					table.insert(metaParts, ts)
+				end
+				local count = math.max(1, math.floor(tonumber(entry.count) or 1))
+				if count > 1 then
+					table.insert(metaParts, "(x" .. tostring(count) .. ")")
+				end
+				local source = TimeUtil.sanitizeSingleLineText(entry.source, 40)
+				if source ~= "" then
+					table.insert(metaParts, "[" .. source .. "]")
+				end
+				local method = TimeUtil.sanitizeSingleLineText(entry.method, 16)
+				local endpoint = TimeUtil.sanitizeSingleLineText(entry.endpoint, 120)
+				if method ~= "" and endpoint ~= "" then
+					table.insert(metaParts, method .. " " .. endpoint)
+				elseif endpoint ~= "" then
+					table.insert(metaParts, endpoint)
+				end
+				local status = math.max(0, math.floor(tonumber(entry.status) or 0))
+				table.insert(metaParts, "HTTP " .. tostring(status))
+
+				local msg = TimeUtil.sanitizeSingleLineText(entry.message, 300)
+				table.insert(entryNodes, ui.column({
+					key = "error-log-entry-" .. tostring(entry.id or i),
+					gap = 2,
+					paddingH = 8,
+					paddingV = 6,
+					radius = 6,
+					fill = colors.surfaceCard,
+				}, {
+					ui.label({
+						text = table.concat(metaParts, " · "),
+						fontSize = 11,
+						color = colors.onSurfaceMuted,
+					}),
+					ui.label({
+						text = msg ~= "" and msg or "Unknown error",
+						fontSize = 12,
+						color = colors.error,
+					}),
+				}))
+			end
+		end
+	end
+
+	return ui.column({ key = "error-log-view", gap = 8, flexGrow = 1 }, {
+		ui.row({ justify = "space_between", align = "center", gap = 6 }, {
+			ui.label({
+				text = "Error Log (" .. tostring(#errorLog) .. ")",
+				fontWeight = "bold",
+				fontSize = 13,
+				color = colors.onSurface,
+			}),
+			ui.row({ gap = 4, align = "center" }, toolbarButtons),
+		}),
+		ui.separator({ thickness = 1, color = colors.outline }),
+		ui.scroll({ gap = 6, flexGrow = 1 }, entryNodes),
+	})
 end
 
 function onStopTrackingClicked()
@@ -231,6 +395,8 @@ renderPanel = function()
 	end
 	local colors = UiShared.themeColors()
 
+	local errorLog = getErrorLogList()
+
 	if type(snapshot) ~= "table" or not snapshot.connected then
 		local errMsg = "Waiting for Super Productivity local REST API…"
 		if type(snapshot) == "table" then
@@ -239,13 +405,41 @@ renderPanel = function()
 				errMsg = cleanErr
 			end
 		end
-		panel.render(ui.column({ gap = 12, padding = 16 }, {
-			ui.row({ justify = "space_between", align = "center" }, {
+		local offlineActions = {
+			ui.button({
+				key = "offline-copy-error",
+				glyph = "copy",
+				text = getCopyButtonText(),
+				controlSize = "sm",
+				variant = "ghost",
+				tooltip = "Copy error log",
+				onClick = "onCopyErrorLogClicked",
+			}),
+		}
+		if #errorLog > 0 then
+			table.insert(offlineActions, ui.button({
+				key = "offline-toggle-log",
+				glyph = "alert-triangle",
+				text = "Log (" .. tostring(#errorLog) .. ")",
+				controlSize = "sm",
+				variant = showErrorLog and "primary" or "ghost",
+				tooltip = "Toggle error log",
+				onClick = "onToggleErrorLog",
+			}))
+		end
+		table.insert(offlineActions, ui.button({ text = "Retry", controlSize = "sm", variant = "primary", onClick = "onRefreshClicked" }))
+
+		local offlineChildren = {
+			ui.row({ justify = "space_between", align = "center", gap = 8 }, {
 				ui.label({ text = "Super Productivity", fontWeight = "bold", fontSize = 16 }),
-				ui.button({ text = "Retry", variant = "primary", onClick = "onRefreshClicked" }),
+				ui.row({ gap = 4, align = "center" }, offlineActions),
 			}),
 			ui.label({ text = errMsg, color = colors.error }),
-		}))
+		}
+		if showErrorLog and #errorLog > 0 then
+			table.insert(offlineChildren, buildErrorLogView(errorLog, colors))
+		end
+		panel.render(ui.column({ gap = 12, padding = 16 }, offlineChildren))
 		return
 	end
 
@@ -284,6 +478,15 @@ renderPanel = function()
 				controlSize = "sm",
 				variant = (viewedDay == "yesterday") and "primary" or "ghost",
 				onClick = "onSelectYesterday",
+			}),
+			ui.button({
+				key = "toggle-error-log",
+				glyph = (#errorLog > 0) and "alert-triangle" or "file-text",
+				text = (#errorLog > 0) and tostring(#errorLog) or nil,
+				controlSize = "sm",
+				variant = showErrorLog and "primary" or "ghost",
+				tooltip = "Error Log",
+				onClick = "onToggleErrorLog",
 			}),
 			ui.button({
 				glyph = "refresh",
@@ -371,7 +574,22 @@ renderPanel = function()
 			fill = colors.errorContainer,
 		}, {
 			ui.label({ text = cleanLastError, color = colors.error, fontSize = 12, flexGrow = 1 }),
+			ui.button({
+				key = "error-strip-copy",
+				glyph = "copy",
+				text = getCopyButtonText(),
+				controlSize = "sm",
+				variant = "ghost",
+				tooltip = "Copy error log",
+				onClick = "onCopyErrorLogClicked",
+			}),
 		}))
+	end
+
+	if showErrorLog then
+		table.insert(children, buildErrorLogView(errorLog, colors))
+		panel.render(ui.column({ gap = 8, padding = 12 }, children))
+		return
 	end
 
 	-- Quick-Add + live parsed preview chips
@@ -522,7 +740,7 @@ local function applySnapshotRaw(raw)
 			end
 		end
 		if isOpen then
-			panel.setWantsSecondTicks(UiShared.isActiveRunning(snapshot))
+			panel.setWantsSecondTicks(wantsSecondTicks())
 			renderPanel()
 		end
 		return true
@@ -535,7 +753,7 @@ noctalia.state.watch("snapshot_json", applySnapshotRaw)
 function onOpen(_context)
 	isOpen = true
 	if not applySnapshotRaw(noctalia.state.get("snapshot_json")) then
-		panel.setWantsSecondTicks(UiShared.isActiveRunning(snapshot))
+		panel.setWantsSecondTicks(wantsSecondTicks())
 		renderPanel()
 	end
 end
@@ -543,11 +761,24 @@ end
 function onClose()
 	isOpen = false
 	pendingDeleteTaskId = nil
+	copyFeedbackText = nil
+	copyFeedbackUntil = 0
 	panel.setWantsSecondTicks(false)
 end
 
 function update()
-	if isOpen and UiShared.isActiveRunning(snapshot) then
+	if not isOpen then
+		return
+	end
+	local feedbackExpired = (copyFeedbackUntil > 0 and os.time() >= copyFeedbackUntil)
+	if feedbackExpired then
+		copyFeedbackText = nil
+		copyFeedbackUntil = 0
+		panel.setWantsSecondTicks(wantsSecondTicks())
+		renderPanel()
+		return
+	end
+	if UiShared.isActiveRunning(snapshot) then
 		renderPanel()
 	end
 end

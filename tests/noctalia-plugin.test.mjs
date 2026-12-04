@@ -1163,3 +1163,273 @@ test("Lifecycle & Reload Safety (Panel, Widget): single render on open/startup, 
     assert(_test_host.panel.wantsSecondTicks == false)
   `);
 });
+
+test("ErrorLog (Task 1): ring buffer cap, consecutive dedup, magic-char/Bearer redaction, and 16KB clipboard formatting", () => {
+  runNoctaliaLua(`
+    local ErrorLog = require("./lib/error_log.luau")
+
+    -- 1. Secret redaction: literal token with Lua magic chars + case-insensitive Bearer tokens + control chars
+    local magicTok = "sp_tok%s-1.2+3[a]$^"
+    local rawMsg = "Auth failed for " .. magicTok .. "\\nHeader: authorization: bearer abc.def_123-xyz\\t!"
+    local redacted = ErrorLog.redactSecrets(rawMsg, magicTok)
+    assert(redacted:find(magicTok, 1, true) == nil, "must redact literal active token with magic chars, got: " .. redacted)
+    assert(redacted:find("abc.def_123-xyz", 1, true) == nil, "must redact Bearer token case-insensitively, got: " .. redacted)
+    assert(redacted:find("[REDACTED]", 1, true) ~= nil, "must insert [REDACTED] marker, got: " .. redacted)
+    assert(redacted:find("\\n", 1, true) == nil and redacted:find("\\t", 1, true) == nil, "must sanitize control chars")
+
+    -- 2. Consecutive duplicate collapsing + non-consecutive preservation
+    local log = {}
+    ErrorLog.push(log, { source = "health", method = "GET", endpoint = "/health", status = 0, message = "Super Productivity unreachable", ts = "2026-12-04 16:00:00" }, magicTok)
+    ErrorLog.push(log, { source = "health", method = "GET", endpoint = "/health", status = 0, message = "Super Productivity unreachable", ts = "2026-12-04 16:00:20" }, magicTok)
+    assert(#log == 1, "consecutive identical errors must collapse into 1 entry, got " .. tostring(#log))
+    assert(log[1].count == 2, "collapsed entry count must be 2, got " .. tostring(log[1].count))
+    assert(log[1].ts == "2026-12-04 16:00:00" and log[1].lastTs == "2026-12-04 16:00:20", "must preserve first ts and update lastTs")
+
+    ErrorLog.push(log, { source = "quick_add", method = "POST", endpoint = "/tasks", status = 401, message = "HTTP 401: bad " .. magicTok, ts = "2026-12-04 16:01:00" }, magicTok)
+    ErrorLog.push(log, { source = "health", method = "GET", endpoint = "/health", status = 0, message = "Super Productivity unreachable", ts = "2026-12-04 16:01:10" }, magicTok)
+    assert(#log == 3, "non-consecutive identical errors must not collapse, got " .. tostring(#log))
+    assert(log[2].message:find(magicTok, 1, true) == nil, "stored log entry must redact active token")
+    assert(log[3].id > log[2].id and log[2].id > log[1].id, "entry ids must increase monotonically")
+
+    -- 3. Ring buffer cap at 25 (drops oldest)
+    local ring = {}
+    for i = 1, 30 do
+      ErrorLog.push(ring, { source = "poll:tasks", method = "GET", endpoint = "/tasks", status = 500, message = "Err #" .. tostring(i), ts = "2026-12-04 16:02:" .. string.format("%02d", i) }, "")
+    end
+    assert(#ring == 25, "ring buffer must cap at 25 entries, got " .. tostring(#ring))
+    assert(ring[1].message == "Err #6", "oldest 5 entries must be dropped, got first: " .. tostring(ring[1].message))
+    assert(ring[25].message == "Err #30", "newest entry must be retained at end, got last: " .. tostring(ring[25].message))
+
+    -- 4. Clipboard formatting: newest first, includes repeat count, fallback when empty, 16KB cap
+    local text = ErrorLog.formatForClipboard(log, { connected = false })
+    assert(text:find("connected=false", 1, true) ~= nil, "clipboard header must include connected status")
+    assert(text:find("entries=3", 1, true) ~= nil, "clipboard header must include entry count")
+    local idxNewest = text:find("16:01:10", 1, true)
+    local idxMiddle = text:find("16:01:00", 1, true)
+    local idxOldest = text:find("(x2, last 2026-12-04 16:00:20)", 1, true) or text:find("(x2", 1, true)
+    assert(idxNewest and idxMiddle and idxOldest and idxNewest < idxMiddle and idxMiddle < idxOldest, "clipboard must be ordered newest-first with repeat count: " .. text)
+    assert(text:find(magicTok, 1, true) == nil, "clipboard text must never contain raw token")
+
+    local fallbackText = ErrorLog.formatForClipboard({}, { connected = false, lastError = "Offline Bearer secret123" })
+    assert(fallbackText:find("Offline Bearer [REDACTED]", 1, true) ~= nil, "empty log fallback must format and redact lastError, got: " .. fallbackText)
+
+    local huge = {}
+    for i = 1, 25 do
+      table.insert(huge, { id = i, ts = "2026-12-04 16:00:00", count = 1, source = "poll", method = "GET", endpoint = "/tasks", status = 500, message = string.rep("X", 2000) })
+    end
+    local capped = ErrorLog.formatForClipboard(huge, { connected = true })
+    assert(#capped <= 16384, "clipboard output must be capped at 16384 bytes, got " .. tostring(#capped))
+
+    -- 5. Security hardening: Basic auth redaction, UTF-8-safe truncation, and >25 untrusted entry cap
+    local basicRedacted = ErrorLog.redactSecrets("Header: Authorization: basic dXNlcjpwYXNz", "")
+    assert(basicRedacted:find("dXNlcjpwYXNz", 1, true) == nil and basicRedacted:find("Basic [REDACTED]", 1, true) ~= nil, "must redact Basic auth credentials, got: " .. basicRedacted)
+
+    local utf8Huge = {}
+    for i = 1, 25 do
+      table.insert(utf8Huge, { id = i, ts = "2026-12-04 16:00:00", count = 1, source = "poll", method = "GET", endpoint = "/tasks", status = 500, message = string.rep("é", 600) })
+    end
+    local utf8Capped = ErrorLog.formatForClipboard(utf8Huge, { connected = true })
+    assert(#utf8Capped <= 16384, "UTF-8 clipboard output must stay <= 16384 bytes")
+    assert(utf8.len(utf8Capped) ~= nil, "UTF-8 clipboard truncation must not produce invalid UTF-8")
+
+    local bloated = {}
+    for i = 1, 80 do
+      table.insert(bloated, { id = i, ts = "2026-12-04 16:00:00", count = 1, source = "poll", method = "GET", endpoint = "/tasks", status = 500, message = "Item #" .. tostring(i) })
+    end
+    local boundedOut = ErrorLog.formatForClipboard(bloated, { connected = true })
+    assert(boundedOut:find("Item #80", 1, true) ~= nil, "must include newest entry #80")
+    assert(boundedOut:find("Item #56", 1, true) ~= nil, "must include 25th newest entry #56")
+    assert(boundedOut:find("Item #55", 1, true) == nil, "must cap formatted entries at MAX_ENTRIES (25)")
+  `);
+});
+
+test("Service & Api (Task 2): records structured redacted errorLog across health/poll/mutations, preserves across recovery, and clears on clear_error_log", () => {
+  runNoctaliaLua(`
+    local secretTok = "super-secret-token-xyz-987"
+    _test_host.config.api_url = "http://127.0.0.1:3876"
+    _test_host.config.api_token = secretTok
+
+    local phase = "offline"
+    _test_host.httpHandler = function(req)
+      if phase == "offline" then
+        return { ok = false, status = 0, body = "" }
+      elseif phase == "poll_fail" then
+        if req.url:find("/health", 1, true) then
+          return { ok = true, status = 200, body = '{"ok":true}' }
+        elseif req.url:find("/tasks", 1, true) then
+          return { ok = false, status = 500, body = "Server exploded with token " .. secretTok }
+        elseif req.url:find("/tags", 1, true) then
+          return { ok = true, status = 200, body = "[]" }
+        elseif req.url:find("/task-control/current", 1, true) then
+          return { ok = true, status = 200, body = "null" }
+        end
+      elseif phase == "healthy" then
+        if req.url:find("/health", 1, true) then
+          return { ok = true, status = 200, body = '{"ok":true}' }
+        elseif req.url:find("/tasks", 1, true) then
+          if req.method == "POST" then
+            return { ok = false, status = 400, body = "Bad task payload" }
+          end
+          return { ok = true, status = 200, body = "[]" }
+        elseif req.url:find("/tags", 1, true) then
+          return { ok = true, status = 200, body = "[]" }
+        elseif req.url:find("/task-control/current", 1, true) then
+          return { ok = true, status = 200, body = "null" }
+        end
+      end
+      return { ok = true, status = 200, body = "{}" }
+    end
+
+    assert(loadfile(arg[1] .. "/service.luau"))()
+    -- Trigger a second offline poll to test consecutive dedup
+    update()
+
+    local snap1 = noctalia.json.decode(_test_host.stateStore.snapshot_json)
+    assert(type(snap1.errorLog) == "table" and #snap1.errorLog == 1, "two identical offline polls must collapse to 1 errorLog entry, got " .. tostring(snap1.errorLog and #snap1.errorLog))
+    assert(snap1.errorLog[1].source == "health" and snap1.errorLog[1].method == "GET" and snap1.errorLog[1].endpoint == "/health" and snap1.errorLog[1].count == 2)
+
+    -- Now poll fails on /tasks with echoed secret token
+    phase = "poll_fail"
+    update()
+    local rawSnap2 = _test_host.stateStore.snapshot_json
+    assert(rawSnap2:find(secretTok, 1, true) == nil, "snapshot_json must never leak active token in lastError or errorLog")
+    local snap2 = noctalia.json.decode(rawSnap2)
+    assert(#snap2.errorLog == 2, "poll failure must append second entry, got " .. tostring(#snap2.errorLog))
+    assert(snap2.errorLog[2].source == "poll:tasks" and snap2.errorLog[2].method == "GET" and snap2.errorLog[2].endpoint == "/tasks?includeDone=true" and snap2.errorLog[2].status == 500)
+    assert(snap2.errorLog[2].message:find("[REDACTED]", 1, true) ~= nil, "poll failure entry must contain [REDACTED]")
+
+    -- Recovery poll clears lastError but preserves errorLog
+    phase = "healthy"
+    update()
+    local snap3 = noctalia.json.decode(_test_host.stateStore.snapshot_json)
+    assert(snap3.connected == true and snap3.lastError == "", "healthy poll must clear lastError")
+    assert(#snap3.errorLog == 2, "healthy poll must preserve errorLog history, got " .. tostring(#snap3.errorLog))
+
+    -- Mutation failure appends entry with source = quick_add
+    noctalia.state.set("panel_cmd_json", noctalia.json.encode({ sender = "panel", seq = 5001, action = "quick_add", text = "Test task" }))
+    local snap4 = noctalia.json.decode(_test_host.stateStore.snapshot_json)
+    assert(#snap4.errorLog == 3, "mutation failure must append to errorLog, got " .. tostring(#snap4.errorLog))
+    assert(snap4.errorLog[3].source == "quick_add" and snap4.errorLog[3].method == "POST" and snap4.errorLog[3].endpoint == "/tasks" and snap4.errorLog[3].status == 400)
+
+    -- clear_error_log command clears both errorLog and lastError
+    noctalia.state.set("panel_cmd_json", noctalia.json.encode({ sender = "panel", seq = 5002, action = "clear_error_log" }))
+    local snap5 = noctalia.json.decode(_test_host.stateStore.snapshot_json)
+    assert(type(snap5.errorLog) == "table" and #snap5.errorLog == 0, "clear_error_log must empty errorLog")
+    assert(snap5.lastError == "", "clear_error_log must clear lastError")
+  `);
+});
+
+test("Panel Error Log & Copy (Task 3): plugin_api >= 56, connected/disconnected Copy & Log view, Clear command, and copy feedback", () => {
+  const toml = fs.readFileSync(MANIFEST_PATH, "utf8");
+  const apiMatch = toml.match(/^plugin_api\s*=\s*(\d+)/m);
+  assert.ok(apiMatch && Number(apiMatch[1]) >= 56, "plugin.toml must declare plugin_api >= 56 for noctalia.copyToClipboard");
+
+  runNoctaliaLua(`
+    local function findNodes(node, pred, out)
+      out = out or {}
+      if type(node) ~= "table" then return out end
+      if pred(node) then table.insert(out, node) end
+      for _, c in ipairs(node.children or {}) do findNodes(c, pred, out) end
+      return out
+    end
+    local function collectText(node, out)
+      out = out or {}
+      if type(node) ~= "table" then return out end
+      if type(node.props) == "table" and type(node.props.text) == "string" then
+        table.insert(out, node.props.text)
+      end
+      for _, c in ipairs(node.children or {}) do collectText(c, out) end
+      return out
+    end
+    local function triggerButton(btn)
+      assert(btn ~= nil, "expected button to exist")
+      local fn = btn.props.onClick
+      if type(fn) == "string" then
+        assert(type(_G[fn]) == "function", "missing global handler: " .. fn)
+        _G[fn]()
+      elseif type(fn) == "function" then
+        fn()
+      else
+        error("button has no clickable onClick handler")
+      end
+    end
+
+    local sampleErrors = {
+      { id = 1, ts = "2026-12-04 16:00:00", lastTs = "2026-12-04 16:00:20", count = 2, source = "health", method = "GET", endpoint = "/health", status = 0, message = "Super Productivity unreachable" },
+      { id = 2, ts = "2026-12-04 16:01:00", lastTs = "2026-12-04 16:01:00", count = 1, source = "quick_add", method = "POST", endpoint = "/tasks", status = 401, message = "HTTP 401: Unauthorized" },
+    }
+
+    assert(loadfile(arg[1] .. "/panel.luau"))()
+    onOpen(nil)
+
+    -- 1. Connected screen with lastError + errorLog
+    noctalia.state.set("snapshot_json", noctalia.json.encode({
+      connected = true,
+      lastError = "HTTP 401: Unauthorized",
+      errorLog = sampleErrors,
+      polledAtMs = os.time() * 1000,
+      todayDate = "2026-12-04",
+      quickAddSuccessSeq = 0,
+      tags = {},
+      today = { queued = {}, done = {}, queuedCount = 0, doneCount = 0, loggedTotalMs = 0, remainingMs = 0, availableTags = {} },
+      yesterday = { queued = {}, done = {}, queuedCount = 0, doneCount = 0, loggedTotalMs = 0, remainingMs = 0, availableTags = {} },
+    }))
+
+    -- Direct Copy button in error-strip
+    local stripCopy = findNodes(_test_host.panel.lastTree, function(n) return n.kind == "button" and n.props.key == "error-strip-copy" end)[1]
+    assert(stripCopy ~= nil, "connected error-strip must include error-strip-copy button")
+    triggerButton(stripCopy)
+    assert(#_test_host.clipboardCalls == 1, "clicking error-strip Copy must call copyToClipboard once")
+    assert(_test_host.clipboardCalls[1].mime == "text/plain", "copyToClipboard must use text/plain MIME")
+    assert(_test_host.clipboardCalls[1].text:find("HTTP 401: Unauthorized", 1, true) ~= nil, "copied text must include latest error")
+    assert(_test_host.clipboardCalls[1].text:find("(x2", 1, true) ~= nil, "copied text must include collapsed repeat count")
+    local stripCopyAfter = findNodes(_test_host.panel.lastTree, function(n) return n.kind == "button" and n.props.key == "error-strip-copy" end)[1]
+    assert(stripCopyAfter.props.text == "Copied", "copy button must show Copied feedback, got: " .. tostring(stripCopyAfter.props.text))
+    assert(_test_host.panel.wantsSecondTicks == true, "active Copied feedback must enable second ticks to auto-reset")
+
+    -- Toggle Error Log view from header button
+    local toggleBtn = findNodes(_test_host.panel.lastTree, function(n) return n.kind == "button" and n.props.key == "toggle-error-log" end)[1]
+    assert(toggleBtn ~= nil and toggleBtn.props.text == "2", "header toggle-error-log button must display count '2'")
+    triggerButton(toggleBtn)
+    local logTexts = table.concat(collectText(_test_host.panel.lastTree), " | ")
+    assert(logTexts:find("Error Log (2)", 1, true) ~= nil, "expanded error log must show title 'Error Log (2)', got: " .. logTexts)
+    local posNewest = logTexts:find("HTTP 401: Unauthorized", 1, true)
+    local posOldest = logTexts:find("Super Productivity unreachable", 1, true)
+    assert(posNewest and posOldest and posNewest < posOldest, "error log view must render entries newest-first")
+
+    -- Clear button sends clear_error_log command
+    local clearBtn = findNodes(_test_host.panel.lastTree, function(n) return n.kind == "button" and n.props.key == "error-log-clear" end)[1]
+    triggerButton(clearBtn)
+    local clearCmd = noctalia.json.decode(_test_host.stateStore.panel_cmd_json)
+    assert(clearCmd.action == "clear_error_log", "Clear button must send clear_error_log command")
+
+    -- Close button collapses back to cockpit
+    local closeBtn = findNodes(_test_host.panel.lastTree, function(n) return n.kind == "button" and n.props.key == "error-log-close" end)[1]
+    triggerButton(closeBtn)
+    local collapsedTexts = table.concat(collectText(_test_host.panel.lastTree), " | ")
+    assert(collapsedTexts:find("Error Log (2)", 1, true) == nil, "Close button must collapse Error Log view")
+
+    -- 2. Disconnected screen exposes Copy and Log (N) + Copy failure handling
+    _test_host.clipboardOk = false
+    noctalia.state.set("snapshot_json", noctalia.json.encode({
+      connected = false,
+      lastError = "Super Productivity unreachable",
+      errorLog = sampleErrors,
+    }))
+    local offlineCopy = findNodes(_test_host.panel.lastTree, function(n) return n.kind == "button" and n.props.key == "offline-copy-error" end)[1]
+    assert(offlineCopy ~= nil, "disconnected screen must include offline-copy-error button")
+    triggerButton(offlineCopy)
+    assert(#_test_host.clipboardCalls == 2, "disconnected Copy must call copyToClipboard")
+    local offlineCopyAfter = findNodes(_test_host.panel.lastTree, function(n) return n.kind == "button" and n.props.key == "offline-copy-error" end)[1]
+    assert(offlineCopyAfter.props.text == "Copy failed", "failed clipboard copy must show 'Copy failed', got: " .. tostring(offlineCopyAfter.props.text))
+
+    local offlineToggle = findNodes(_test_host.panel.lastTree, function(n) return n.kind == "button" and n.props.key == "offline-toggle-log" end)[1]
+    assert(offlineToggle ~= nil, "disconnected screen must include offline-toggle-log button when errors exist")
+    triggerButton(offlineToggle)
+    local offlineLogTexts = table.concat(collectText(_test_host.panel.lastTree), " | ")
+    assert(offlineLogTexts:find("HTTP 401: Unauthorized", 1, true) ~= nil, "disconnected log toggle must display error history")
+
+    onClose()
+    assert(_test_host.panel.wantsSecondTicks == false, "onClose must disable second ticks")
+  `);
+});

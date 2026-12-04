@@ -194,6 +194,8 @@ _G._test_host = {
   httpHandler = nil,
   updateIntervalMs = nil,
   toggledPanels = {},
+  clipboardCalls = {},
+  clipboardOk = true,
   bar = { glyph = nil, text = nil, tooltip = nil, renderCount = 0 },
   panel = { lastTree = nil, wantsSecondTicks = false, renderCount = 0 },
   desktopWidget = { lastTree = nil, wantsSecondTicks = false, renderCount = 0 },
@@ -206,6 +208,10 @@ _G.noctalia = {
   readFile = function(p) return _G._test_host.files[p] end,
   setUpdateInterval = function(ms) _G._test_host.updateIntervalMs = ms end,
   togglePanel = function(id) table.insert(_G._test_host.toggledPanels, id) end,
+  copyToClipboard = function(text, mime)
+    table.insert(_G._test_host.clipboardCalls, { text = text, mime = mime })
+    return _G._test_host.clipboardOk == true
+  end,
   getColor = function(role)
     local palette = {
       primary = "#3daee9",

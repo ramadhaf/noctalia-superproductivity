@@ -96,19 +96,28 @@ end
 --   UNVERIFIED: Whether noctalia.http accepts method = "PATCH" (used by setTaskDone) and
 --   whether response headers (e.g., Retry-After) or custom timeouts are exposed.
 local function request(baseUrl, token, method, endpoint, payload, callback, rawJsonBody)
+	local function makeErr(status, message)
+		return {
+			status = status,
+			message = message,
+			method = method,
+			endpoint = endpoint,
+		}
+	end
+
 	local cleanBase = TimeUtil.validateHttpUrl(baseUrl, DEFAULT_BASE_URL)
 	if cleanBase == "" then
-		callback({ status = 0, message = "Invalid API URL (must be http:// or https://)" }, nil)
+		callback(makeErr(0, "Invalid API URL (must be http:// or https://)"), nil)
 		return
 	end
 
 	local cleanToken = TimeUtil.trim(token)
 	if cleanToken ~= "" and TimeUtil.hasControlChars(cleanToken) then
-		callback({ status = 0, message = "Invalid API token (contains control characters)" }, nil)
+		callback(makeErr(0, "Invalid API token (contains control characters)"), nil)
 		return
 	end
 	if cleanToken ~= "" and not TimeUtil.isSafeForBearerToken(cleanBase) then
-		callback({ status = 0, message = "Refused to send API token over non-loopback HTTP" }, nil)
+		callback(makeErr(0, "Refused to send API token over non-loopback HTTP"), nil)
 		return
 	end
 
@@ -123,7 +132,7 @@ local function request(baseUrl, token, method, endpoint, payload, callback, rawJ
 	if bodyStr == nil and payload ~= nil then
 		local encOk, encoded = pcall(noctalia.json.encode, payload)
 		if not encOk or type(encoded) ~= "string" then
-			callback({ status = 0, message = "Failed to encode JSON request payload" }, nil)
+			callback(makeErr(0, "Failed to encode JSON request payload"), nil)
 			return
 		end
 		bodyStr = encoded
@@ -152,14 +161,14 @@ local function request(baseUrl, token, method, endpoint, payload, callback, rawJ
 
 	local callOk, accepted = pcall(noctalia.http, reqTable, function(res)
 		if type(res) ~= "table" then
-			finish({ status = 0, message = "Empty HTTP response" }, nil)
+			finish(makeErr(0, "Empty HTTP response"), nil)
 			return
 		end
 		local status = tonumber(res.status) or 0
 		if status >= 200 and status < 300 then
 			local rawBody = type(res.body) == "string" and res.body or ""
 			if #rawBody > MAX_RESPONSE_BYTES then
-				finish({ status = status, message = "HTTP response too large" }, nil)
+				finish(makeErr(status, "HTTP response too large"), nil)
 				return
 			end
 			if not rawBody:find("%S") then
@@ -170,19 +179,19 @@ local function request(baseUrl, token, method, endpoint, payload, callback, rawJ
 			if ok then
 				finish(nil, decoded)
 			else
-				finish({ status = status, message = "Invalid JSON response" }, nil)
+				finish(makeErr(status, "Invalid JSON response"), nil)
 			end
 		elseif status == 0 then
-			finish({ status = 0, message = "Super Productivity unreachable" }, nil)
+			finish(makeErr(0, "Super Productivity unreachable"), nil)
 		else
 			local snippet = TimeUtil.sanitizeErrorSnippet(res.body, 180)
 			local msg = (snippet ~= "") and ("HTTP " .. tostring(status) .. ": " .. snippet) or ("HTTP " .. tostring(status))
-			finish({ status = status, message = msg }, nil)
+			finish(makeErr(status, msg), nil)
 		end
 	end)
 
 	if not callOk or not accepted then
-		finish({ status = 0, message = "Noctalia rejected HTTP request" }, nil)
+		finish(makeErr(0, "Noctalia rejected HTTP request"), nil)
 	end
 end
 

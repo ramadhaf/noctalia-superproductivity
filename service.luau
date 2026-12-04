@@ -8,6 +8,7 @@
 
 local Api = require("./lib/api.luau")
 local DayView = require("./lib/day_view.luau")
+local ErrorLog = require("./lib/error_log.luau")
 local QuickAdd = require("./lib/quick_add.luau")
 local TimeUtil = require("./lib/time_util.luau")
 
@@ -19,6 +20,7 @@ local MAX_CMD_BYTES = 16384 -- 16 KB cap on state command payloads before json.d
 local state = {
 	connected = false,
 	lastError = "",
+	errorLog = {},
 	activeTask = nil,
 	tasks = {},
 	tags = {},
@@ -31,6 +33,20 @@ local state = {
 	quickAddSuccessSeq = 0,
 	lastCmdBySender = {},
 }
+
+local function recordError(source, err, fallbackMessage)
+	local errTbl = type(err) == "table" and err or {}
+	local rawMessage = (errTbl.message ~= nil and tostring(errTbl.message) ~= "") and tostring(errTbl.message)
+		or tostring(fallbackMessage or "Request failed")
+	local entry = ErrorLog.push(state.errorLog, {
+		source = source,
+		method = errTbl.method or "",
+		endpoint = errTbl.endpoint or "",
+		status = errTbl.status or 0,
+		message = rawMessage,
+	}, state.token)
+	return (entry and entry.message) or ErrorLog.redactSecrets(rawMessage, state.token, ErrorLog.MAX_MESSAGE_CHARS)
+end
 
 local function getConfigValues()
 	local rawApiUrl = TimeUtil.trim(noctalia.getConfig("api_url"))
@@ -103,6 +119,7 @@ local function publishSnapshot()
 	local payload = {
 		connected = state.connected,
 		lastError = state.lastError,
+		errorLog = state.errorLog,
 		polledAtMs = nowMs,
 		todayDate = todayStr,
 		quickAddSuccessSeq = state.quickAddSuccessSeq,
@@ -157,14 +174,14 @@ pollAll = function(force)
 		if healthErr or not healthy then
 			state.connected = false
 			state.activeTask = nil
-			state.token = ""
 			state.authRetryDone = false
 			applyRateLimitIfNeeded(healthErr)
-			if healthErr and healthErr.message then
-				state.lastError = tostring(healthErr.message)
-			else
-				state.lastError = "Super Productivity is offline"
-			end
+			state.lastError = recordError(
+				"health",
+				healthErr or { status = 0, method = "GET", endpoint = "/health", message = "Super Productivity is offline" },
+				"Super Productivity is offline"
+			)
+			state.token = ""
 			state.pollInFlight = false
 			updatePollSchedule()
 			publishSnapshot()
@@ -178,6 +195,7 @@ pollAll = function(force)
 		state.connected = true
 		local pending = 3
 		local firstErr = nil
+		local pollErrors = {}
 
 		local function doneOne()
 			if myGen ~= state.pollGeneration then
@@ -194,7 +212,12 @@ pollAll = function(force)
 					pollAll(false)
 					return
 				end
-				state.lastError = tostring(firstErr.message or "Request failed")
+				local firstMsg = nil
+				for _, item in ipairs(pollErrors) do
+					local msg = recordError(item.source, item.err, "Request failed")
+					firstMsg = firstMsg or msg
+				end
+				state.lastError = firstMsg or recordError("poll", firstErr, "Request failed")
 			else
 				state.authRetryDone = false
 				state.rateLimitBackoffMs = 0
@@ -214,6 +237,7 @@ pollAll = function(force)
 			end
 			if err then
 				firstErr = firstErr or err
+				table.insert(pollErrors, { source = "poll:current", err = err })
 			else
 				state.activeTask = task
 			end
@@ -226,6 +250,7 @@ pollAll = function(force)
 			end
 			if err then
 				firstErr = firstErr or err
+				table.insert(pollErrors, { source = "poll:tasks", err = err })
 			else
 				state.tasks = tasks
 			end
@@ -238,6 +263,7 @@ pollAll = function(force)
 			end
 			if err then
 				firstErr = firstErr or err
+				table.insert(pollErrors, { source = "poll:tags", err = err })
 			else
 				state.tags = tags
 			end
@@ -265,14 +291,16 @@ local function handleCommand(cmd, defaultSender)
 	end
 	local activeId = (state.activeTask and state.activeTask.id) and tostring(state.activeTask.id) or nil
 
+	local actionName = tostring(cmd.action or "action")
+
 	local function afterMutation(err, isQuickAdd)
 		if err then
+			applyRateLimitIfNeeded(err)
+			state.lastError = recordError(actionName, err, "Action failed")
 			if type(err) == "table" and (err.status == 401 or err.status == 403) and cfgToken == "" then
 				state.token = ""
 				state.authRetryDone = false
 			end
-			applyRateLimitIfNeeded(err)
-			state.lastError = tostring(err.message or "Action failed")
 			updatePollSchedule()
 			publishSnapshot()
 			return
@@ -290,6 +318,10 @@ local function handleCommand(cmd, defaultSender)
 
 	if cmd.action == "refresh" then
 		pollAll(true)
+	elseif cmd.action == "clear_error_log" then
+		state.errorLog = {}
+		state.lastError = ""
+		publishSnapshot()
 	elseif cmd.action == "start" and cmd.taskId then
 		Api.startTask(apiUrl, state.token, tostring(cmd.taskId), onMutationDone)
 	elseif cmd.action == "stop" then
@@ -303,7 +335,7 @@ local function handleCommand(cmd, defaultSender)
 	elseif cmd.action == "quick_add" and type(cmd.text) == "string" then
 		local parsed = QuickAdd.parse(cmd.text, state.tags, TimeUtil.getTodayDateString())
 		if not parsed.ok then
-			state.lastError = tostring(parsed.error or "Invalid task input")
+			state.lastError = recordError("quick_add", { status = 0, message = parsed.error or "Invalid task input" }, "Invalid task input")
 			publishSnapshot()
 			return
 		end

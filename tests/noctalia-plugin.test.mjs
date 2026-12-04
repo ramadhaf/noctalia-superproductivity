@@ -1433,3 +1433,71 @@ test("Panel Error Log & Copy (Task 3): plugin_api >= 56, connected/disconnected 
     assert(_test_host.panel.wantsSecondTicks == false, "onClose must disable second ticks")
   `);
 });
+
+test("Diagnostics & Probe (Task 1): resolveTokenWithSource, sanitizeEndpoint, and [Diagnostics]/[Probe] clipboard bundle", () => {
+  runNoctaliaLua(`
+    local Api = require("./lib/api.luau")
+    local ErrorLog = require("./lib/error_log.luau")
+
+    -- 1. Api.resolveTokenWithSource distinguishes config, file, and missing
+    local tokCfg, srcCfg = Api.resolveTokenWithSource("  my-cfg-token  ")
+    assert(tokCfg == "my-cfg-token" and srcCfg == "config", "expected config token source, got " .. tostring(srcCfg))
+
+    _test_host.env.XDG_CONFIG_HOME = "/tmp/xdg-diag-test"
+    _test_host.files["/tmp/xdg-diag-test/superProductivity/local-rest-api-token"] = "file-tok-123\\n"
+    local tokFile, srcFile = Api.resolveTokenWithSource("")
+    assert(tokFile == "file-tok-123" and srcFile == "file", "expected file token source, got " .. tostring(srcFile))
+    assert(Api.resolveToken("") == "file-tok-123", "resolveToken must remain backward-compatible")
+
+    _test_host.files["/tmp/xdg-diag-test/superProductivity/local-rest-api-token"] = nil
+    local tokMiss, srcMiss = Api.resolveTokenWithSource("")
+    assert(tokMiss == "" and srcMiss == "missing", "expected missing token source, got " .. tostring(srcMiss))
+
+    -- 2. ErrorLog.sanitizeEndpoint rejects URLs with userinfo/query/fragment and strips path to scheme://host[:port]
+    assert(ErrorLog.sanitizeEndpoint("http://user:secret@127.0.0.1:3876/tasks?token=abc#frag") == "invalid")
+    assert(ErrorLog.sanitizeEndpoint("https://sp.example.com:8443/api/v1") == "https://sp.example.com:8443")
+    assert(ErrorLog.sanitizeEndpoint("ftp://127.0.0.1:21") == "invalid")
+    assert(ErrorLog.sanitizeEndpoint("") == "http://127.0.0.1:3876")
+
+    -- 3. formatForClipboard includes [Diagnostics] + [Probe] and redacts secrets inside probe details
+    local secret = "tok-secret-999"
+    local bundle = ErrorLog.formatForClipboard({
+      { id = 1, ts = "2026-12-04 17:20:00", lastTs = "2026-12-04 17:20:00", count = 1, source = "health", method = "GET", endpoint = "/health", status = 0, message = "Unreachable" },
+    }, {
+      connected = false,
+      activeToken = secret,
+      diagnostics = {
+        apiEndpoint = "http://127.0.0.1:3876/ignored/path",
+        tokenSource = "file",
+        pollIntervalMs = 20000,
+        rateLimitBackoffMs = 5000,
+        lastPollDurationMs = 42,
+        lastMutationAction = "quick_add",
+        lastMutationDurationMs = 35,
+        taskCount = 7,
+        tagCount = 3,
+        probe = {
+          running = false,
+          ranAt = "2026-12-04 17:25:00",
+          ok = false,
+          steps = {
+            { id = "url", label = "API URL", ok = true, ms = 0, detail = "http://127.0.0.1:3876" },
+            { id = "token", label = "API Token", ok = true, ms = 0, detail = "source=file" },
+            { id = "health", label = "GET /health", ok = false, ms = 12, detail = "Err echoing " .. secret .. " Bearer rawtok" },
+            { id = "auth", label = "Auth /current", ok = false, ms = 0, detail = "Skipped (health failed)" },
+          },
+        },
+      },
+    })
+    assert(bundle:find("[Diagnostics] endpoint=http://127.0.0.1:3876 token=file interval=20s backoff=5s lastPoll=42ms", 1, true) ~= nil, "missing diagnostics header: " .. bundle)
+    assert(bundle:find("lastAction=quick_add(35ms)", 1, true) ~= nil, "missing lastAction telemetry: " .. bundle)
+    assert(bundle:find("tasks=7 tags=3", 1, true) ~= nil, "missing task/tag counts: " .. bundle)
+    assert(bundle:find("[Probe 2026-12-04 17:25:00 ok=false]", 1, true) ~= nil, "missing probe header: " .. bundle)
+    assert(bundle:find("PASS API URL (0ms): http://127.0.0.1:3876", 1, true) ~= nil, "missing PASS step: " .. bundle)
+    assert(bundle:find("FAIL GET /health (12ms):", 1, true) ~= nil, "missing FAIL step: " .. bundle)
+    assert(bundle:find(secret, 1, true) == nil, "bundle must redact active token in probe details")
+    assert(bundle:find("rawtok", 1, true) == nil, "bundle must redact Bearer token in probe details")
+    assert(bundle:find("/ignored/path", 1, true) == nil, "bundle must strip URL path to host[:port]")
+    assert(#bundle <= 16384 and utf8.len(bundle) ~= nil, "bundle must stay <= 16KB and valid UTF-8")
+  `);
+});

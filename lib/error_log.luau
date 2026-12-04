@@ -9,6 +9,33 @@ local M = {}
 M.MAX_ENTRIES = 25
 M.MAX_MESSAGE_CHARS = 300
 M.MAX_CLIPBOARD_BYTES = 16384
+M.MAX_PROBE_STEPS = 8
+
+local DEFAULT_API_URL = "http://127.0.0.1:3876"
+
+function M.sanitizeEndpoint(rawUrl, defaultUrl)
+	local valid = TimeUtil.validateHttpUrl(rawUrl, defaultUrl or DEFAULT_API_URL)
+	if valid == "" then
+		return "invalid"
+	end
+	local scheme, rest = valid:match("^(https?)://(.+)$")
+	if not scheme or not rest then
+		return "invalid"
+	end
+	local authority = rest:match("^([^/%?#]+)")
+	if not authority or authority == "" then
+		return "invalid"
+	end
+	-- Strip any embedded userinfo (user:pass@) so credentials never leak into diagnostics
+	local atPos = authority:find("@", 1, true)
+	if atPos then
+		authority = authority:sub(atPos + 1)
+	end
+	if authority == "" then
+		return "invalid"
+	end
+	return scheme:lower() .. "://" .. authority
+end
 
 local nextEntryId = 0
 
@@ -171,6 +198,72 @@ local function truncateUtf8Bytes(str, maxBytes)
 	return str:sub(1, cut)
 end
 
+local function formatSeconds(ms)
+	local n = math.max(0, math.floor((tonumber(ms) or 0) / 1000))
+	return tostring(n) .. "s"
+end
+
+local function appendDiagnosticsLines(lines, diag, activeToken)
+	if type(diag) ~= "table" then
+		return
+	end
+	local endpoint = M.sanitizeEndpoint(diag.apiEndpoint or "", DEFAULT_API_URL)
+	local tokenSrc = sanitizeField(diag.tokenSource or "missing", 16, activeToken)
+	if tokenSrc == "" then
+		tokenSrc = "missing"
+	end
+	local parts = {
+		"[Diagnostics]",
+		"endpoint=" .. endpoint,
+		"token=" .. tokenSrc,
+		"interval=" .. formatSeconds(diag.pollIntervalMs),
+		"backoff=" .. formatSeconds(diag.rateLimitBackoffMs),
+	}
+	if type(diag.lastPollDurationMs) == "number" then
+		table.insert(parts, "lastPoll=" .. tostring(math.max(0, math.floor(diag.lastPollDurationMs))) .. "ms")
+	end
+	local lastAction = sanitizeField(diag.lastMutationAction or "", 32, activeToken)
+	if lastAction ~= "" and type(diag.lastMutationDurationMs) == "number" then
+		table.insert(
+			parts,
+			"lastAction=" .. lastAction .. "(" .. tostring(math.max(0, math.floor(diag.lastMutationDurationMs))) .. "ms)"
+		)
+	end
+	if type(diag.taskCount) == "number" then
+		table.insert(parts, "tasks=" .. tostring(math.max(0, math.floor(diag.taskCount))))
+	end
+	if type(diag.tagCount) == "number" then
+		table.insert(parts, "tags=" .. tostring(math.max(0, math.floor(diag.tagCount))))
+	end
+	table.insert(lines, table.concat(parts, " "))
+
+	local probe = diag.probe
+	if type(probe) == "table" then
+		local ranAt = TimeUtil.sanitizeSingleLineText(probe.ranAt, 32)
+		local probeStatus = (probe.running == true) and "running" or ((probe.ok == true) and "true" or "false")
+		local header = (ranAt ~= "") and ("[Probe " .. ranAt .. " ok=" .. probeStatus .. "]")
+			or ("[Probe ok=" .. probeStatus .. "]")
+		table.insert(lines, header)
+		if type(probe.steps) == "table" then
+			local stepLimit = math.min(#probe.steps, M.MAX_PROBE_STEPS)
+			for i = 1, stepLimit do
+				local step = probe.steps[i]
+				if type(step) == "table" then
+					local verdict = (step.ok == true) and "PASS" or "FAIL"
+					local label = sanitizeField(step.label or step.id or "Step", 32, activeToken)
+					local ms = math.max(0, math.floor(tonumber(step.ms) or 0))
+					local detail = M.redactSecrets(step.detail or "", activeToken, 180)
+					local stepLine = "  " .. verdict .. " " .. label .. " (" .. tostring(ms) .. "ms)"
+					if detail ~= "" then
+						stepLine = stepLine .. ": " .. detail
+					end
+					table.insert(lines, stepLine)
+				end
+			end
+		end
+	end
+end
+
 function M.formatForClipboard(entries, meta)
 	local list = type(entries) == "table" and entries or {}
 	local info = type(meta) == "table" and meta or {}
@@ -181,6 +274,8 @@ function M.formatForClipboard(entries, meta)
 	local lines = {
 		"Super Productivity Plugin Error Log (connected=" .. connectedStr .. ", entries=" .. tostring(visibleCount) .. ")",
 	}
+
+	appendDiagnosticsLines(lines, info.diagnostics, activeToken)
 
 	if #list == 0 then
 		local fallback = M.redactSecrets(info.lastError or "", activeToken, M.MAX_MESSAGE_CHARS)

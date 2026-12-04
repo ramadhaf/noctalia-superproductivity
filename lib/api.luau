@@ -71,23 +71,32 @@ function M.defaultTokenFilePath()
 	return ""
 end
 
-function M.resolveToken(configuredToken)
+function M.resolveTokenWithSource(configuredToken)
 	local cfg = TimeUtil.trim(configuredToken)
 	if cfg ~= "" then
-		return cfg
+		return cfg, "config"
 	end
 	local tokenPath = M.defaultTokenFilePath()
 	if tokenPath == "" then
-		return ""
+		return "", "missing"
 	end
 	-- Source: https://docs.noctalia.dev/development/plugins/runtime-api (noctalia.readFile)
 	local ok, raw = pcall(noctalia.readFile, tokenPath)
 	if not ok or type(raw) ~= "string" or raw == "" then
-		return ""
+		return "", "missing"
 	end
 	local bounded = raw:sub(1, MAX_TOKEN_CHARS * 2)
 	local firstLine = bounded:match("^%s*([^\r\n]+)")
-	return TimeUtil.trim(firstLine):sub(1, MAX_TOKEN_CHARS)
+	local resolved = TimeUtil.trim(firstLine):sub(1, MAX_TOKEN_CHARS)
+	if resolved ~= "" then
+		return resolved, "file"
+	end
+	return "", "missing"
+end
+
+function M.resolveToken(configuredToken)
+	local token = M.resolveTokenWithSource(configuredToken)
+	return token
 end
 
 -- NOTE (source-driven-development):

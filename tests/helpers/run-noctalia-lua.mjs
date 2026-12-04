@@ -194,8 +194,8 @@ _G._test_host = {
   httpHandler = nil,
   updateIntervalMs = nil,
   toggledPanels = {},
-  bar = { glyph = nil, text = nil, tooltip = nil },
-  panel = { lastTree = nil, wantsSecondTicks = false },
+  bar = { glyph = nil, text = nil, tooltip = nil, renderCount = 0 },
+  panel = { lastTree = nil, wantsSecondTicks = false, renderCount = 0 },
   desktopWidget = { lastTree = nil, wantsSecondTicks = false, renderCount = 0 },
 }
 
@@ -258,12 +258,18 @@ _G.noctalia = {
 
 _G.barWidget = {
   setGlyph = function(g) _G._test_host.bar.glyph = g end,
-  setText = function(t) _G._test_host.bar.text = t end,
+  setText = function(t)
+    _G._test_host.bar.text = t
+    _G._test_host.bar.renderCount = _G._test_host.bar.renderCount + 1
+  end,
   setTooltip = function(tt) _G._test_host.bar.tooltip = tt end,
 }
 
 _G.panel = {
-  render = function(tree) _G._test_host.panel.lastTree = tree end,
+  render = function(tree)
+    _G._test_host.panel.lastTree = tree
+    _G._test_host.panel.renderCount = _G._test_host.panel.renderCount + 1
+  end,
   setWantsSecondTicks = function(b) _G._test_host.panel.wantsSecondTicks = b end,
   close = function() _G._test_host.panel.closed = true end,
 }

@@ -8,48 +8,15 @@
 --   https://docs.noctalia.dev/development/plugins/runtime-api (noctalia.state, noctalia.getColor >= plugin_api 31)
 
 local TimeUtil = require("./lib/time_util.luau")
+local UiShared = require("./lib/ui_shared.luau")
 
 local CARD_WIDTH = 280
 local MAX_VISIBLE_TASKS = 8
 local MAX_TASK_TITLE_CHARS = 34
 local MAX_ACTIVE_TITLE_CHARS = 28
 local MAX_ERROR_CHARS = 90
-local MAX_SNAPSHOT_BYTES = 524288 -- 512 KB safety cap on untrusted snapshot_json payloads
 
 local snapshot = nil
-
-local function themeColors()
-	local primary = noctalia.getColor("primary")
-	local surface = noctalia.getColor("surface")
-	local onSurface = noctalia.getColor("on_surface")
-	local errorCol = noctalia.getColor("error")
-	return {
-		primary = primary,
-		primaryContainer = noctalia.getColor("primary_container") or surface,
-		onPrimaryContainer = noctalia.getColor("on_primary_container") or onSurface,
-		surfaceCard = noctalia.getColor("surface_container") or surface,
-		outline = noctalia.getColor("outline_variant") or onSurface,
-		onSurface = onSurface,
-		onSurfaceMuted = noctalia.getColor("on_surface_variant") or onSurface,
-		error = errorCol,
-	}
-end
-
-local function isActiveRunning()
-	return type(snapshot) == "table"
-		and snapshot.connected == true
-		and type(snapshot.activeTask) == "table"
-		and snapshot.activeTask.id ~= nil
-end
-
-local function computeLiveDeltaMs()
-	if not isActiveRunning() then
-		return 0
-	end
-	local nowMs = os.time() * 1000
-	local polledAt = tonumber(snapshot.polledAtMs) or nowMs
-	return math.max(0, nowMs - polledAt)
-end
 
 local function buildHeader(colors, rightText)
 	return ui.row({ key = "header", gap = 6, align = "center" }, {
@@ -182,7 +149,7 @@ local function appendOfflineBody(colors, children)
 end
 
 local function appendConnectedBody(colors, children, today, deltaMs)
-	local active = isActiveRunning() and snapshot.activeTask or nil
+	local active = UiShared.isActiveRunning(snapshot) and snapshot.activeTask or nil
 	local activeId = active and tostring(active.id) or nil
 	if active then
 		table.insert(children, buildActiveCallout(colors, active, deltaMs))
@@ -221,7 +188,7 @@ local function appendConnectedBody(colors, children, today, deltaMs)
 end
 
 local function renderStickyNote()
-	local colors = themeColors()
+	local colors = UiShared.themeColors()
 	local statusText = "…"
 	local body = {}
 
@@ -239,7 +206,7 @@ local function renderStickyNote()
 		statusText = "Offline"
 		appendOfflineBody(colors, body)
 	else
-		local deltaMs = computeLiveDeltaMs()
+		local deltaMs = UiShared.computeLiveDeltaMs(snapshot)
 		local today = type(snapshot.today) == "table" and snapshot.today or {}
 		local liveLoggedMs = (tonumber(today.loggedTotalMs) or 0) + deltaMs
 		statusText = TimeUtil.formatCompactDuration(liveLoggedMs)
@@ -266,13 +233,10 @@ local function renderStickyNote()
 end
 
 local function applySnapshotRaw(raw)
-	if type(raw) ~= "string" or raw == "" or #raw > MAX_SNAPSHOT_BYTES then
-		return
-	end
-	local ok, decoded = pcall(noctalia.json.decode, raw)
-	if ok and type(decoded) == "table" then
+	local decoded = UiShared.decodeSnapshot(raw)
+	if decoded ~= nil then
 		snapshot = decoded
-		desktopWidget.setWantsSecondTicks(isActiveRunning())
+		desktopWidget.setWantsSecondTicks(UiShared.isActiveRunning(snapshot))
 		renderStickyNote()
 	end
 end
@@ -280,7 +244,7 @@ end
 noctalia.state.watch("snapshot_json", applySnapshotRaw)
 
 function update()
-	if isActiveRunning() then
+	if UiShared.isActiveRunning(snapshot) then
 		renderStickyNote()
 	end
 end

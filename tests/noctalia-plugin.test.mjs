@@ -240,6 +240,34 @@ test("Slice 2 (DayView): partitions Today/Yesterday, prevents 2x subtask logging
     -- When subtask s1 IS active, it must be preserved in queued
     local activeSubSnap = DayView.buildDaySnapshot(tasks, "s1", 1900000, "today", "2026-06-10")
     assert(activeSubSnap.queued[1].id == "s1", "active subtask must be preserved and sorted first")
+    -- loggedTotalMs must NOT double-count s1's base 1800000 already aggregated on p1:
+    -- p1 (1800000) + s1 live delta (100000) + doneToday (900000) = 2800000
+    assert(activeSubSnap.loggedTotalMs == 2800000, "expected 2800000 without subtask double-count, got " .. tostring(activeSubSnap.loggedTotalMs))
+
+    -- When active subtask's parent is NOT in Today, its own logged time & remaining time count normally
+    local orphanSubTasks = {
+      {
+        id = "p-future",
+        title = "Future Parent",
+        dueDay = "2026-06-20",
+        isDone = false,
+        timeSpent = 600000,
+        timeEstimate = 1200000,
+        timeSpentOnDay = { ["2026-06-10"] = 600000 },
+      },
+      {
+        id = "s-active",
+        parentId = "p-future",
+        title = "Active Subtask of Future Parent",
+        isDone = false,
+        timeSpent = 600000,
+        timeEstimate = 1200000,
+        timeSpentOnDay = { ["2026-06-10"] = 600000 },
+      },
+    }
+    local orphanSnap = DayView.buildDaySnapshot(orphanSubTasks, "s-active", 660000, "today", "2026-06-10")
+    assert(orphanSnap.loggedTotalMs == 660000, "expected 660000 for active subtask whose parent is not in Today, got " .. tostring(orphanSnap.loggedTotalMs))
+    assert(orphanSnap.remainingMs == 540000, "expected 540000 remaining for active subtask whose parent is not in Today, got " .. tostring(orphanSnap.remainingMs))
 
     -- Yesterday includes tasks with timeSpentOnDay or dueDay on yesterday
     local yest = DayView.buildDaySnapshot(tasks, nil, 0, "yesterday", "2026-06-10")
@@ -434,7 +462,7 @@ test("Slice 4 (Panel): preserves quickAddDraft across day switch and clears ui.i
     }))
 
     onOpen(nil)
-    assert(_test_host.panel.wantsSecondTicks == true)
+    assert(_test_host.panel.wantsSecondTicks == false, "idle panel must not request second ticks")
     local inp0 = findInput(_test_host.panel.lastTree)
     assert(inp0 ~= nil and inp0.props.key == "quick-add-0")
 
@@ -924,5 +952,214 @@ test("Security Hardening: api_token marked secret (plugin_api >= 47), unified ta
     assert(#res.taskPayload.title <= 300, "title must still respect MAX_TITLE_CHARS")
     assert(res.taskPayload.timeEstimate == nil, "tokens past 2048-byte cap must be ignored")
     assert(elapsed < 0.05, "oversized quick-add must complete quickly")
+
+    -- Tokens with control characters (CRLF header injection / NUL) are rejected with 0 HTTP calls
+    _test_host.httpCalls = {}
+    local badTokens = { "tok\\r\\nX-Injected: 1", "tok\\nline2", "tok\\0nul" }
+    for _, badTok in ipairs(badTokens) do
+      local getErr, mutErr = nil, nil
+      Api.getTasks("http://127.0.0.1:3876", badTok, function(err) getErr = err end)
+      Api.startTask("http://127.0.0.1:3876", badTok, "t1", function(err) mutErr = err end)
+      assert(getErr ~= nil and mutErr ~= nil, "control-char token must fail closed")
+    end
+    assert(#_test_host.httpCalls == 0, "control-char tokens must make 0 HTTP calls")
+
+    -- defaultTokenFilePath rejects path traversal (..) and control characters in XDG_CONFIG_HOME / HOME
+    _test_host.env.XDG_CONFIG_HOME = "/home/user/../etc"
+    _test_host.env.HOME = "/home/user"
+    assert(Api.defaultTokenFilePath() == "", "XDG_CONFIG_HOME with ../ must be rejected")
+
+    _test_host.env.XDG_CONFIG_HOME = "../relative"
+    assert(Api.defaultTokenFilePath() == "", "relative ../ XDG_CONFIG_HOME must be rejected")
+
+    _test_host.env.XDG_CONFIG_HOME = "relative/config"
+    assert(Api.defaultTokenFilePath() == "", "non-absolute XDG_CONFIG_HOME must be rejected")
+
+    _test_host.env.XDG_CONFIG_HOME = "/home/user/bad\\npath"
+    assert(Api.defaultTokenFilePath() == "", "XDG_CONFIG_HOME with control chars must be rejected")
+
+    _test_host.env.XDG_CONFIG_HOME = ""
+    _test_host.env.HOME = "/home/user/.."
+    assert(Api.defaultTokenFilePath() == "", "HOME ending in /.. must be rejected")
+
+    _test_host.env.HOME = "relative/home"
+    assert(Api.defaultTokenFilePath() == "", "non-absolute HOME must be rejected")
+
+    _test_host.env.HOME = "/home/user"
+    assert(Api.defaultTokenFilePath() == "/home/user/.config/superProductivity/local-rest-api-token")
+
+    -- Oversized HTTP response (>4MB) fails closed before json.decode
+    _test_host.httpHandler = function()
+      return { ok = true, status = 200, body = "[" .. string.rep(" ", 4200000) .. "]" }
+    end
+    local hugeErr = nil
+    Api.getTasks("http://127.0.0.1:3876", "tok", function(err) hugeErr = err end)
+    assert(hugeErr ~= nil and hugeErr.message:find("too large", 1, true) ~= nil, "oversized HTTP response must fail closed")
+  `);
+});
+
+test("Regression (Service): non-quick-add mutations do not increment quickAddSuccessSeq", () => {
+  runNoctaliaLua(`
+    _test_host.config.api_url = "http://127.0.0.1:3876"
+    _test_host.config.api_token = "tok"
+    _test_host.config.poll_active_sec = 4
+    _test_host.config.poll_idle_sec = 10
+    _test_host.httpHandler = function(req)
+      if req.url:find("/health", 1, true) then
+        return { ok = true, status = 200, body = '{"ok":true}' }
+      elseif req.url:find("/task-control/current", 1, true) and req.method == "GET" then
+        return { ok = true, status = 200, body = '{}' }
+      elseif req.url:find("/tasks?includeDone=true", 1, true) then
+        return { ok = true, status = 200, body = '[{"id":"t1","title":"Task 1","isDone":false}]' }
+      elseif req.url:find("/tags", 1, true) then
+        return { ok = true, status = 200, body = '[]' }
+      else
+        return { ok = true, status = 200, body = '{"ok":true,"data":{"id":"t1"}}' }
+      end
+    end
+
+    assert(loadfile(arg[1] .. "/service.luau"))()
+
+    local nonQuickAdd = {
+      { sender = "panel", seq = 1, action = "start", taskId = "t1" },
+      { sender = "panel", seq = 2, action = "stop" },
+      { sender = "panel", seq = 3, action = "set_done", taskId = "t1", isDone = true },
+      { sender = "panel", seq = 4, action = "defer", taskId = "t1", dueDay = "2026-06-15" },
+      { sender = "panel", seq = 5, action = "delete", taskId = "t1" },
+    }
+    for _, cmd in ipairs(nonQuickAdd) do
+      noctalia.state.set("panel_cmd_json", noctalia.json.encode(cmd))
+      local snap = noctalia.json.decode(_test_host.stateStore.snapshot_json)
+      assert(
+        snap.quickAddSuccessSeq == 0,
+        "action " .. cmd.action .. " must not increment quickAddSuccessSeq, got " .. tostring(snap.quickAddSuccessSeq)
+      )
+    end
+
+    noctalia.state.set("panel_cmd_json", noctalia.json.encode({
+      sender = "panel",
+      seq = 6,
+      action = "quick_add",
+      text = "Real quick add ~15m",
+    }))
+    local snapAfter = noctalia.json.decode(_test_host.stateStore.snapshot_json)
+    assert(snapAfter.quickAddSuccessSeq == 1, "quick_add must increment quickAddSuccessSeq to 1")
+
+    -- Oversized (>16KB) command payload on panel_cmd_json is ignored before json.decode
+    local callsBeforeHuge = #_test_host.httpCalls
+    noctalia.state.set("panel_cmd_json", '{"sender":"panel","seq":7,"action":"quick_add","text":"' .. string.rep("a", 20000) .. '"}')
+    assert(#_test_host.httpCalls == callsBeforeHuge, "oversized panel_cmd_json must be dropped without HTTP calls")
+
+    -- Spoofing cmd.sender on panel_cmd_json still deduplicates against the canonical channel sender ("panel")
+    local callsBeforeDup = #_test_host.httpCalls
+    noctalia.state.set("panel_cmd_json", noctalia.json.encode({
+      sender = "spoofed-sender-999",
+      seq = 6,
+      action = "quick_add",
+      text = "Duplicate seq with spoofed sender",
+    }))
+    assert(#_test_host.httpCalls == callsBeforeDup, "spoofed cmd.sender must not bypass channel seq dedup")
+  `);
+});
+
+test("Shared UI (UiShared, Panel, Widget): enforces 512KB snapshot cap and sanitizes lastError across all UI consumers", () => {
+  runNoctaliaLua(`
+    local UiShared = require("./lib/ui_shared.luau")
+
+    -- decodeSnapshot rejects empty, malformed, and oversized (>512KB) payloads
+    assert(UiShared.decodeSnapshot("") == nil)
+    assert(UiShared.decodeSnapshot("{bad") == nil)
+    assert(UiShared.decodeSnapshot(string.rep(" ", 524289)) == nil)
+    local okSnap = UiShared.decodeSnapshot('{"connected":true}')
+    assert(type(okSnap) == "table" and okSnap.connected == true)
+
+    -- themeColors provides all standard roles
+    local colors = UiShared.themeColors()
+    assert(colors.primary == "#3daee9" and colors.error == "#f38ba8" and colors.surfaceCard ~= nil)
+
+    -- computeLiveDeltaMs returns 0 when disconnected or no activeTask
+    assert(UiShared.computeLiveDeltaMs({ connected = false, activeTask = { id = "t1" }, polledAtMs = 0 }) == 0)
+    assert(UiShared.computeLiveDeltaMs({ connected = true, activeTask = nil, polledAtMs = 0 }) == 0)
+    local nowMs = os.time() * 1000
+    assert(UiShared.computeLiveDeltaMs({ connected = true, activeTask = { id = "t1" }, polledAtMs = nowMs - 5000 }) >= 4000)
+
+    -- widget.luau sanitizes multiline lastError and ignores oversized snapshot_json
+    assert(loadfile(arg[1] .. "/widget.luau"))()
+    noctalia.state.set("snapshot_json", noctalia.json.encode({
+      connected = false,
+      lastError = "Connection refused\\n\\t127.0.0.1:3876",
+    }))
+    assert(_test_host.bar.tooltip == "Connection refused 127.0.0.1:3876", "widget tooltip must sanitize lastError, got: " .. tostring(_test_host.bar.tooltip))
+    noctalia.state.set("snapshot_json", string.rep(" ", 530000))
+    assert(_test_host.bar.tooltip == "Connection refused 127.0.0.1:3876", "widget must ignore oversized snapshot_json")
+
+    -- panel.luau sanitizes multiline lastError and ignores oversized snapshot_json
+    local function collectText(node, out)
+      out = out or {}
+      if type(node) ~= "table" then return out end
+      if type(node.props) == "table" and type(node.props.text) == "string" then
+        table.insert(out, node.props.text)
+      end
+      for _, child in ipairs(node.children or {}) do
+        collectText(child, out)
+      end
+      return out
+    end
+
+    assert(loadfile(arg[1] .. "/panel.luau"))()
+    onOpen(nil)
+    noctalia.state.set("snapshot_json", noctalia.json.encode({
+      connected = false,
+      lastError = "API error\\n\\tline2",
+    }))
+    local texts = table.concat(collectText(_test_host.panel.lastTree), " | ")
+    assert(texts:find("API error line2", 1, true) ~= nil, "panel offline error must be sanitized single-line, got: " .. texts)
+    assert(texts:find("\\n", 1, true) == nil, "panel offline error must not contain raw newlines")
+
+    noctalia.state.set("snapshot_json", string.rep(" ", 530000))
+    local textsAfterOversize = table.concat(collectText(_test_host.panel.lastTree), " | ")
+    assert(textsAfterOversize:find("API error line2", 1, true) ~= nil, "panel must preserve prior state on oversized snapshot_json")
+  `);
+});
+
+test("Lifecycle & Reload Safety (Panel, Widget): single render on open/startup, dynamic panel ticks, and non-zero cmdSeq", () => {
+  runNoctaliaLua(`
+    local baseSnap = {
+      connected = true,
+      lastError = "",
+      polledAtMs = os.time() * 1000,
+      quickAddSuccessSeq = 0,
+      today = { queued = {}, done = {}, queuedCount = 0, doneCount = 0, loggedTotalMs = 0, remainingMs = 0 },
+      yesterday = { queued = {}, done = {}, queuedCount = 0, doneCount = 0, loggedTotalMs = 0, remainingMs = 0 },
+    }
+    _test_host.stateStore.snapshot_json = noctalia.json.encode(baseSnap)
+
+    -- widget.luau renders exactly once on startup with pre-populated snapshot and seeds cmdSeq > 1000
+    assert(loadfile(arg[1] .. "/widget.luau"))()
+    assert(_test_host.bar.renderCount == 1, "widget startup with snapshot must render once, got " .. tostring(_test_host.bar.renderCount))
+    onMiddleClick()
+    local wCmd = noctalia.json.decode(_test_host.stateStore.widget_cmd_json)
+    assert(tonumber(wCmd.seq) > 1000, "widget cmdSeq must be time-seeded (>1000), got " .. tostring(wCmd.seq))
+
+    -- panel.luau renders exactly once on onOpen with pre-populated snapshot, toggles second ticks dynamically, and seeds cmdSeq > 1000
+    assert(loadfile(arg[1] .. "/panel.luau"))()
+    onOpen(nil)
+    assert(_test_host.panel.renderCount == 1, "panel onOpen with snapshot must render once, got " .. tostring(_test_host.panel.renderCount))
+    assert(_test_host.panel.wantsSecondTicks == false, "idle panel must disable second ticks")
+
+    baseSnap.activeTask = { id = "t1", title = "Active", elapsedMs = 1000, timeEstimate = 0 }
+    noctalia.state.set("snapshot_json", noctalia.json.encode(baseSnap))
+    assert(_test_host.panel.wantsSecondTicks == true, "active task while open must enable second ticks")
+
+    baseSnap.activeTask = nil
+    noctalia.state.set("snapshot_json", noctalia.json.encode(baseSnap))
+    assert(_test_host.panel.wantsSecondTicks == false, "stopping timer while open must disable second ticks")
+
+    onRefreshClicked()
+    local pCmd = noctalia.json.decode(_test_host.stateStore.panel_cmd_json)
+    assert(tonumber(pCmd.seq) > 1000, "panel cmdSeq must be time-seeded (>1000), got " .. tostring(pCmd.seq))
+
+    onClose()
+    assert(_test_host.panel.wantsSecondTicks == false)
   `);
 });

@@ -8,12 +8,13 @@
 --   https://docs.noctalia.dev/development/plugins/runtime-api (noctalia.state, noctalia.togglePanel)
 
 local TimeUtil = require("./lib/time_util.luau")
+local UiShared = require("./lib/ui_shared.luau")
 
 local PANEL_ID = "superproductivity/widget:panel"
 local MAX_BAR_TITLE_CHARS = 24
 
 local snapshot = nil
-local cmdSeq = 0
+local cmdSeq = os.time() * 1000
 
 local function formatBarTitle(title)
 	local clean = TimeUtil.sanitizeSingleLineText(title, 200)
@@ -31,7 +32,8 @@ local function renderBar()
 	if not snapshot.connected then
 		barWidget.setGlyph("clock-off")
 		barWidget.setText("SP Offline")
-		local errTip = (snapshot.lastError ~= "" and snapshot.lastError) or "Super Productivity is offline"
+		local cleanErr = TimeUtil.sanitizeSingleLineText(snapshot.lastError, 180)
+		local errTip = (cleanErr ~= "" and cleanErr) or "Super Productivity is offline"
 		barWidget.setTooltip(errTip)
 		return
 	end
@@ -41,9 +43,7 @@ local function renderBar()
 	local queuedCount = tonumber(today.queuedCount) or 0
 
 	if type(active) == "table" and active.id then
-		local nowMs = os.time() * 1000
-		local polledAt = tonumber(snapshot.polledAtMs) or nowMs
-		local deltaMs = math.max(0, nowMs - polledAt)
+		local deltaMs = UiShared.computeLiveDeltaMs(snapshot)
 		local liveElapsedMs = (tonumber(active.elapsedMs) or 0) + deltaMs
 		local liveLoggedMs = (tonumber(today.loggedTotalMs) or 0) + deltaMs
 		local clockStr = TimeUtil.formatDurationClock(liveElapsedMs)
@@ -71,11 +71,8 @@ local function renderBar()
 end
 
 local function applySnapshotRaw(raw)
-	if type(raw) ~= "string" or raw == "" then
-		return
-	end
-	local ok, decoded = pcall(noctalia.json.decode, raw)
-	if ok and type(decoded) == "table" then
+	local decoded = UiShared.decodeSnapshot(raw)
+	if decoded ~= nil then
 		snapshot = decoded
 		renderBar()
 	end
@@ -108,4 +105,6 @@ end
 
 noctalia.setUpdateInterval(1000)
 applySnapshotRaw(noctalia.state.get("snapshot_json"))
-renderBar()
+if type(snapshot) ~= "table" then
+	renderBar()
+end

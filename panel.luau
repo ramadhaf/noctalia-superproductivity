@@ -9,8 +9,10 @@
 --   https://docs.noctalia.dev/development/plugins/declarative-ui (panel.render, ui.*, uncontrolled ui.input, key prop)
 --   https://docs.noctalia.dev/development/plugins/runtime-api (noctalia.state, noctalia.getColor >= plugin_api 31)
 
+local PanelRows = require("./lib/panel_rows.luau")
 local QuickAdd = require("./lib/quick_add.luau")
 local TimeUtil = require("./lib/time_util.luau")
+local UiShared = require("./lib/ui_shared.luau")
 
 local snapshot = nil
 local isOpen = false
@@ -22,7 +24,7 @@ local pendingDeleteTaskId = nil
 local quickAddDraft = ""
 local inputResetRev = 0
 local lastQuickAddSuccessSeq = 0
-local cmdSeq = 0
+local cmdSeq = os.time() * 1000
 
 local function sendCommand(payload)
 	cmdSeq = cmdSeq + 1
@@ -32,35 +34,6 @@ local function sendCommand(payload)
 	if ok and type(encoded) == "string" then
 		noctalia.state.set("panel_cmd_json", encoded)
 	end
-end
-
-local function themeColors()
-	local primary = noctalia.getColor("primary")
-	local surface = noctalia.getColor("surface")
-	local onSurface = noctalia.getColor("on_surface")
-	local errorCol = noctalia.getColor("error")
-	return {
-		primary = primary,
-		primaryContainer = noctalia.getColor("primary_container") or surface,
-		onPrimaryContainer = noctalia.getColor("on_primary_container") or onSurface,
-		surface = surface,
-		surfaceCard = noctalia.getColor("surface_container") or surface,
-		surfaceHigh = noctalia.getColor("surface_container_high") or surface,
-		outline = noctalia.getColor("outline_variant") or onSurface,
-		onSurface = onSurface,
-		onSurfaceMuted = noctalia.getColor("on_surface_variant") or onSurface,
-		error = errorCol,
-		errorContainer = noctalia.getColor("error_container") or surface,
-	}
-end
-
-local function computeLiveDeltaMs()
-	if type(snapshot) ~= "table" or type(snapshot.activeTask) ~= "table" then
-		return 0
-	end
-	local nowMs = os.time() * 1000
-	local polledAt = tonumber(snapshot.polledAtMs) or nowMs
-	return math.max(0, nowMs - polledAt)
 end
 
 local function tagExistsInDay(dayData, tagId)
@@ -224,283 +197,47 @@ function onQuickAddSubmit()
 	sendCommand({ action = "quick_add", text = trimmed })
 end
 
-local function buildSubtaskRow(sub, colors)
-	local subId = tostring(sub.id)
-	local subActive = sub.isActive == true
-	local subDone = sub.isDone == true
-	local btns = {}
-	if not subDone then
-		table.insert(btns, ui.button({
-			key = "sub-track-" .. subId,
-			glyph = subActive and "player-stop" or "player-play",
-			controlSize = "sm",
-			variant = subActive and "primary" or "ghost",
-			tooltip = subActive and "Stop" or "Start",
-			onClick = function()
-				if subActive then
-					sendCommand({ action = "stop" })
-				else
-					sendCommand({ action = "start", taskId = subId })
-				end
-			end,
-		}))
+local function handleToggleExpand(taskId)
+	if expandedTaskId == taskId then
+		expandedTaskId = nil
+	else
+		expandedTaskId = taskId
 	end
-	table.insert(btns, ui.button({
-		key = "sub-done-" .. subId,
-		glyph = subDone and "rotate-clockwise" or "check",
-		controlSize = "sm",
-		variant = "ghost",
-		tooltip = subDone and "Reopen" or "Done",
-		onClick = function()
-			sendCommand({ action = "set_done", taskId = subId, isDone = not subDone })
-		end,
-	}))
-
-	return ui.row({
-		key = "subtask-" .. subId,
-		gap = 6,
-		paddingH = 6,
-		paddingV = 3,
-		radius = 4,
-		align = "center",
-		justify = "space_between",
-		fill = colors.surfaceHigh,
-	}, {
-		ui.row({ gap = 5, align = "center", flexGrow = 1 }, {
-			ui.glyph({
-				name = subDone and "circle-check" or "circle",
-				size = 12,
-				color = subDone and colors.primary or colors.onSurfaceMuted,
-			}),
-			ui.label({
-				text = TimeUtil.sanitizeSingleLineText(sub.title, 200),
-				fontSize = 12,
-				fontWeight = subActive and "bold" or "normal",
-				color = subActive and colors.primary or (subDone and colors.onSurfaceMuted or colors.onSurface),
-			}),
-		}),
-		ui.row({ gap = 2, align = "center" }, btns),
-	})
+	pendingDeleteTaskId = nil
+	renderPanel()
 end
 
-local function buildTaskRow(item, liveDeltaMs, colors, tomorrowStr)
-	local taskId = tostring(item.id)
-	local isActive = item.isActive == true
-	local isDone = item.isDone == true
-	local isExpanded = (expandedTaskId == taskId)
-	local spentMs = (tonumber(item.timeSpent) or 0) + (isActive and liveDeltaMs or 0)
-	local estMs = tonumber(item.timeEstimate) or 0
-	local isOver = (estMs > 0 and spentMs > estMs) or (item.isOverEstimate == true)
-	local progressRatio = (estMs > 0) and math.min(1, spentMs / estMs) or (tonumber(item.progress) or 0)
+local function handleDeferTask(taskId, tomorrowStr)
+	pendingDeleteTaskId = nil
+	expandedTaskId = nil
+	sendCommand({ action = "defer", taskId = taskId, dueDay = tomorrowStr })
+	renderPanel()
+end
 
-	local timeReadout = ""
-	if spentMs > 0 and estMs > 0 then
-		timeReadout = TimeUtil.formatCompactDuration(spentMs) .. " / " .. TimeUtil.formatCompactDuration(estMs)
-	elseif spentMs > 0 then
-		timeReadout = TimeUtil.formatCompactDuration(spentMs)
-	elseif estMs > 0 then
-		timeReadout = "~" .. TimeUtil.formatCompactDuration(estMs)
+local function handleDeleteClick(taskId)
+	if pendingDeleteTaskId == taskId then
+		pendingDeleteTaskId = nil
+		expandedTaskId = nil
+		sendCommand({ action = "delete", taskId = taskId })
+	else
+		pendingDeleteTaskId = taskId
+		renderPanel()
 	end
-
-	local badgeNodes = {}
-	if item.isOverdue then
-		table.insert(badgeNodes, ui.label({
-			key = "overdue-" .. taskId,
-			text = "OVERDUE",
-			fontSize = 10,
-			fontWeight = "bold",
-			color = colors.error,
-		}))
-	end
-	local subTotal = tonumber(item.subtaskTotal) or 0
-	local subDone = tonumber(item.subtaskDone) or 0
-	if subTotal > 0 then
-		table.insert(badgeNodes, ui.label({
-			key = "subcount-" .. taskId,
-			text = tostring(subDone) .. "/" .. tostring(subTotal) .. " sub",
-			fontSize = 10,
-			color = colors.onSurfaceMuted,
-		}))
-	end
-	if type(item.tags) == "table" then
-		for idx, tag in ipairs(item.tags) do
-			if idx <= 4 and type(tag) == "table" and tag.id then
-				local tid = tostring(tag.id)
-				table.insert(badgeNodes, ui.row({
-					key = "tag-chip-" .. taskId .. "-" .. tid,
-					paddingH = 5,
-					paddingV = 1,
-					radius = 8,
-					fill = colors.surfaceHigh,
-				}, {
-					ui.label({
-						text = "#" .. tostring(tag.title or tid),
-						fontSize = 10,
-						color = colors.onSurfaceMuted,
-					}),
-				}))
-			end
-		end
-	end
-
-	local titleColChildren = {
-		ui.label({
-			text = TimeUtil.sanitizeSingleLineText(item.title, 300),
-			fontWeight = isActive and "bold" or "normal",
-			color = isActive and colors.primary or (isDone and colors.onSurfaceMuted or colors.onSurface),
-		}),
-	}
-	if #badgeNodes > 0 then
-		table.insert(titleColChildren, ui.row({ gap = 4, align = "center" }, badgeNodes))
-	end
-
-	local actionButtons = {}
-	if timeReadout ~= "" then
-		table.insert(actionButtons, ui.label({
-			text = timeReadout,
-			fontSize = 11,
-			color = isOver and colors.error or colors.onSurfaceMuted,
-		}))
-	end
-	if not isDone then
-		table.insert(actionButtons, ui.button({
-			key = "track-" .. taskId,
-			glyph = isActive and "player-stop" or "player-play",
-			controlSize = "sm",
-			variant = isActive and "primary" or "ghost",
-			tooltip = isActive and "Stop" or "Start",
-			onClick = function()
-				if isActive then
-					sendCommand({ action = "stop" })
-				else
-					sendCommand({ action = "start", taskId = taskId })
-				end
-			end,
-		}))
-	end
-	table.insert(actionButtons, ui.button({
-		key = "done-" .. taskId,
-		glyph = isDone and "rotate-clockwise" or "check",
-		controlSize = "sm",
-		variant = "ghost",
-		tooltip = isDone and "Reopen" or "Done",
-		onClick = function()
-			sendCommand({ action = "set_done", taskId = taskId, isDone = not isDone })
-		end,
-	}))
-
-	local cardChildren = {
-		ui.row({ gap = 6, align = "center", justify = "space_between" }, {
-			ui.row({
-				key = "row-toggle-" .. taskId,
-				gap = 6,
-				align = "center",
-				flexGrow = 1,
-				onClick = function()
-					if expandedTaskId == taskId then
-						expandedTaskId = nil
-					else
-						expandedTaskId = taskId
-					end
-					pendingDeleteTaskId = nil
-					renderPanel()
-				end,
-			}, {
-				ui.glyph({
-					name = isExpanded and "chevron-down" or "chevron-right",
-					size = 13,
-					color = colors.onSurfaceMuted,
-				}),
-				ui.column({ gap = 2, flexGrow = 1 }, titleColChildren),
-			}),
-			ui.row({ gap = 4, align = "center" }, actionButtons),
-		}),
-	}
-
-	if estMs > 0 then
-		table.insert(cardChildren, ui.progress({
-			key = "progress-" .. taskId,
-			progress = progressRatio,
-			height = 3,
-			radius = 2,
-			fill = isOver and colors.error or colors.primary,
-			track = colors.surfaceHigh,
-		}))
-	end
-
-	if isExpanded then
-		local drawerChildren = {
-			ui.separator({ thickness = 1, color = colors.outline }),
-		}
-		if type(item.subtasks) == "table" and #item.subtasks > 0 then
-			for _, sub in ipairs(item.subtasks) do
-				table.insert(drawerChildren, buildSubtaskRow(sub, colors))
-			end
-		end
-
-		local isArmedDelete = (pendingDeleteTaskId == taskId)
-		local drawerActionLeft = {}
-		if not isDone then
-			table.insert(drawerActionLeft, ui.button({
-				key = "defer-" .. taskId,
-				glyph = "calendar-plus",
-				text = "Defer → Tomorrow",
-				controlSize = "sm",
-				variant = "outline",
-				onClick = function()
-					pendingDeleteTaskId = nil
-					expandedTaskId = nil
-					sendCommand({ action = "defer", taskId = taskId, dueDay = tomorrowStr })
-					renderPanel()
-				end,
-			}))
-		end
-		table.insert(drawerChildren, ui.row({ gap = 6, align = "center", justify = "space_between" }, {
-			ui.row({ gap = 4, align = "center" }, drawerActionLeft),
-			ui.button({
-				key = "delete-" .. taskId,
-				glyph = "trash",
-				text = isArmedDelete and "Confirm delete?" or "Delete",
-				controlSize = "sm",
-				variant = isArmedDelete and "destructive" or "ghost",
-				onClick = function()
-					if pendingDeleteTaskId == taskId then
-						pendingDeleteTaskId = nil
-						expandedTaskId = nil
-						sendCommand({ action = "delete", taskId = taskId })
-					else
-						pendingDeleteTaskId = taskId
-						renderPanel()
-					end
-				end,
-			}),
-		}))
-
-		table.insert(cardChildren, ui.column({ key = "drawer-" .. taskId, gap = 6 }, drawerChildren))
-	end
-
-	return ui.column({
-		key = "task-" .. taskId,
-		gap = 5,
-		paddingH = 8,
-		paddingV = 6,
-		radius = 6,
-		fill = isActive and colors.primaryContainer or colors.surfaceCard,
-		border = isActive and colors.primary or colors.outline,
-		borderWidth = 1,
-	}, cardChildren)
 end
 
 renderPanel = function()
 	if not isOpen then
 		return
 	end
-	local colors = themeColors()
+	local colors = UiShared.themeColors()
 
 	if type(snapshot) ~= "table" or not snapshot.connected then
 		local errMsg = "Waiting for Super Productivity local REST API…"
-		if type(snapshot) == "table" and snapshot.lastError ~= "" then
-			errMsg = tostring(snapshot.lastError)
+		if type(snapshot) == "table" then
+			local cleanErr = TimeUtil.sanitizeSingleLineText(snapshot.lastError, 180)
+			if cleanErr ~= "" then
+				errMsg = cleanErr
+			end
 		end
 		panel.render(ui.column({ gap = 12, padding = 16 }, {
 			ui.row({ justify = "space_between", align = "center" }, {
@@ -512,7 +249,7 @@ renderPanel = function()
 		return
 	end
 
-	local liveDeltaMs = computeLiveDeltaMs()
+	local liveDeltaMs = UiShared.computeLiveDeltaMs(snapshot)
 	local dayData = (viewedDay == "yesterday") and (snapshot.yesterday or {}) or (snapshot.today or {})
 	if selectedTagId ~= nil and not tagExistsInDay(dayData, selectedTagId) then
 		selectedTagId = nil
@@ -622,7 +359,8 @@ renderPanel = function()
 	end
 
 	-- Error strip
-	if type(snapshot.lastError) == "string" and snapshot.lastError ~= "" then
+	local cleanLastError = TimeUtil.sanitizeSingleLineText(snapshot.lastError, 180)
+	if cleanLastError ~= "" then
 		table.insert(children, ui.row({
 			key = "error-strip",
 			gap = 6,
@@ -632,7 +370,7 @@ renderPanel = function()
 			align = "center",
 			fill = colors.errorContainer,
 		}, {
-			ui.label({ text = snapshot.lastError, color = colors.error, fontSize = 12, flexGrow = 1 }),
+			ui.label({ text = cleanLastError, color = colors.error, fontSize = 12, flexGrow = 1 }),
 		}))
 	end
 
@@ -753,8 +491,16 @@ renderPanel = function()
 			or TimeUtil.getTodayDateString()
 		local tomorrowStr = TimeUtil.nextLocalDateString(todayStr)
 		local rowDelta = (viewedDay == "today") and liveDeltaMs or 0
+		local rowCtx = {
+			expandedTaskId = expandedTaskId,
+			pendingDeleteTaskId = pendingDeleteTaskId,
+			sendCommand = sendCommand,
+			onToggleExpand = handleToggleExpand,
+			onDefer = handleDeferTask,
+			onDeleteClick = handleDeleteClick,
+		}
 		for _, item in ipairs(visibleList) do
-			table.insert(rowNodes, buildTaskRow(item, rowDelta, colors, tomorrowStr))
+			table.insert(rowNodes, PanelRows.buildTaskRow(item, rowDelta, colors, tomorrowStr, rowCtx))
 		end
 	end
 
@@ -764,11 +510,8 @@ renderPanel = function()
 end
 
 local function applySnapshotRaw(raw)
-	if type(raw) ~= "string" or raw == "" then
-		return
-	end
-	local ok, decoded = pcall(noctalia.json.decode, raw)
-	if ok and type(decoded) == "table" then
+	local decoded = UiShared.decodeSnapshot(raw)
+	if decoded ~= nil then
 		snapshot = decoded
 		local successSeq = tonumber(decoded.quickAddSuccessSeq) or 0
 		if successSeq > lastQuickAddSuccessSeq then
@@ -778,17 +521,23 @@ local function applySnapshotRaw(raw)
 				inputResetRev = inputResetRev + 1
 			end
 		end
-		renderPanel()
+		if isOpen then
+			panel.setWantsSecondTicks(UiShared.isActiveRunning(snapshot))
+			renderPanel()
+		end
+		return true
 	end
+	return false
 end
 
 noctalia.state.watch("snapshot_json", applySnapshotRaw)
 
 function onOpen(_context)
 	isOpen = true
-	panel.setWantsSecondTicks(true)
-	applySnapshotRaw(noctalia.state.get("snapshot_json"))
-	renderPanel()
+	if not applySnapshotRaw(noctalia.state.get("snapshot_json")) then
+		panel.setWantsSecondTicks(UiShared.isActiveRunning(snapshot))
+		renderPanel()
+	end
 end
 
 function onClose()
@@ -798,7 +547,7 @@ function onClose()
 end
 
 function update()
-	if isOpen and type(snapshot) == "table" and type(snapshot.activeTask) == "table" then
+	if isOpen and UiShared.isActiveRunning(snapshot) then
 		renderPanel()
 	end
 end

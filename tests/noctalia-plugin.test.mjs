@@ -1570,3 +1570,121 @@ test("Service Diagnostics & Probe (Task 2): tracks latencies/tokenSource, runs 4
     assert(probeFail.steps[4].id == "auth" and probeFail.steps[4].ok == false and probeFail.steps[4].detail == "Skipped (health failed)")
   `);
 });
+
+test("Panel Diagnostics & Probe UI (Task 3): telemetry strip, Test button, PASS/FAIL probe card, and enriched Copy bundle", () => {
+  const diagModPath = path.join(NOCTALIA_DIR, "lib/panel_diagnostics.luau");
+  assert.ok(fs.existsSync(diagModPath), "lib/panel_diagnostics.luau must exist");
+  const diagSrc = fs.readFileSync(diagModPath, "utf8");
+  assert.doesNotMatch(diagSrc, /\bnoctalia\.http\b/, "lib/panel_diagnostics.luau must never call noctalia.http");
+  assert.doesNotMatch(diagSrc, /#[0-9a-fA-F]{6}\b/, "lib/panel_diagnostics.luau must not hardcode hex colors");
+
+  runNoctaliaLua(`
+    local function findNodes(node, pred, out)
+      out = out or {}
+      if type(node) ~= "table" then return out end
+      if pred(node) then table.insert(out, node) end
+      for _, c in ipairs(node.children or {}) do findNodes(c, pred, out) end
+      return out
+    end
+    local function collectText(node, out)
+      out = out or {}
+      if type(node) ~= "table" then return out end
+      if type(node.props) == "table" and type(node.props.text) == "string" then
+        table.insert(out, node.props.text)
+      end
+      for _, c in ipairs(node.children or {}) do collectText(c, out) end
+      return out
+    end
+    local function triggerButton(btn)
+      assert(btn ~= nil, "expected button to exist")
+      local fn = btn.props.onClick
+      if type(fn) == "string" then
+        _G[fn]()
+      elseif type(fn) == "function" then
+        fn()
+      else
+        error("button has no clickable onClick handler")
+      end
+    end
+
+    local sampleProbe = {
+      running = false,
+      ranAt = "2026-12-04 17:25:00",
+      ok = false,
+      steps = {
+        { id = "url", label = "API URL", ok = true, ms = 0, detail = "http://127.0.0.1:3876" },
+        { id = "token", label = "API Token", ok = true, ms = 0, detail = "source=file" },
+        { id = "health", label = "GET /health", ok = false, ms = 12, detail = "Super Productivity unreachable" },
+        { id = "auth", label = "Auth /current", ok = false, ms = 0, detail = "Skipped (health failed)" },
+      },
+    }
+    local sampleDiag = {
+      apiEndpoint = "http://127.0.0.1:3876",
+      tokenSource = "file",
+      pollIntervalMs = 4000,
+      rateLimitBackoffMs = 10000,
+      pollInFlight = false,
+      lastPollDurationMs = 42,
+      lastMutationAction = "quick_add",
+      lastMutationDurationMs = 35,
+      taskCount = 5,
+      tagCount = 2,
+      probe = sampleProbe,
+    }
+
+    assert(loadfile(arg[1] .. "/panel.luau"))()
+    onOpen(nil)
+
+    -- 1. Connected view -> open Error Log -> verify telemetry strip, Test button, probe card, and enriched Copy
+    noctalia.state.set("snapshot_json", noctalia.json.encode({
+      connected = true,
+      lastError = "",
+      errorLog = {},
+      polledAtMs = os.time() * 1000 - 3000,
+      todayDate = "2026-12-04",
+      quickAddSuccessSeq = 0,
+      tags = {},
+      today = { queued = {}, done = {}, queuedCount = 0, doneCount = 0, loggedTotalMs = 0, remainingMs = 0, availableTags = {} },
+      yesterday = { queued = {}, done = {}, queuedCount = 0, doneCount = 0, loggedTotalMs = 0, remainingMs = 0, availableTags = {} },
+      diagnostics = sampleDiag,
+    }))
+
+    local toggleBtn = findNodes(_test_host.panel.lastTree, function(n) return n.kind == "button" and n.props.key == "toggle-error-log" end)[1]
+    triggerButton(toggleBtn)
+
+    local logTexts = table.concat(collectText(_test_host.panel.lastTree), " | ")
+    assert(logTexts:find("42ms", 1, true) ~= nil, "telemetry strip must show poll duration 42ms, got: " .. logTexts)
+    assert(logTexts:find("Interval: 4s", 1, true) ~= nil, "telemetry strip must show poll interval, got: " .. logTexts)
+    assert(logTexts:find("Backoff: 10s", 1, true) ~= nil, "telemetry strip must show backoff when > 0, got: " .. logTexts)
+    assert(logTexts:find("Token: file", 1, true) ~= nil, "telemetry strip must show token source, got: " .. logTexts)
+    assert(logTexts:find("quick_add (35ms)", 1, true) ~= nil, "telemetry strip must show last action latency, got: " .. logTexts)
+    assert(logTexts:find("PASS", 1, true) ~= nil and logTexts:find("FAIL", 1, true) ~= nil, "probe card must show PASS and FAIL steps")
+
+    local testBtn = findNodes(_test_host.panel.lastTree, function(n) return n.kind == "button" and n.props.key == "error-log-test" end)[1]
+    triggerButton(testBtn)
+    local testCmd = noctalia.json.decode(_test_host.stateStore.panel_cmd_json)
+    assert(testCmd.action == "test_connection", "Test button must dispatch test_connection command")
+
+    local copyBtn = findNodes(_test_host.panel.lastTree, function(n) return n.kind == "button" and n.props.key == "error-log-copy" end)[1]
+    triggerButton(copyBtn)
+    assert(#_test_host.clipboardCalls == 1, "Copy must call copyToClipboard")
+    assert(_test_host.clipboardCalls[1].text:find("[Diagnostics]", 1, true) ~= nil, "copied bundle must include [Diagnostics]")
+    assert(_test_host.clipboardCalls[1].text:find("[Probe", 1, true) ~= nil, "copied bundle must include [Probe]")
+
+    -- 2. Disconnected view exposes offline-test-connection and renders probe card even when log is collapsed
+    onCloseErrorLog()
+    sampleDiag.probe.running = true
+    noctalia.state.set("snapshot_json", noctalia.json.encode({
+      connected = false,
+      lastError = "Super Productivity unreachable",
+      errorLog = {},
+      diagnostics = sampleDiag,
+    }))
+    local offlineTest = findNodes(_test_host.panel.lastTree, function(n) return n.kind == "button" and n.props.key == "offline-test-connection" end)[1]
+    assert(offlineTest ~= nil and offlineTest.props.text == "Testing…", "disconnected Test button must show 'Testing…' while probe is running")
+    local offlineTexts = table.concat(collectText(_test_host.panel.lastTree), " | ")
+    assert(offlineTexts:find("Connection Test", 1, true) ~= nil, "disconnected view must render probe status card")
+
+    onClose()
+  `);
+});

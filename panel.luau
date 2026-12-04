@@ -10,6 +10,7 @@
 --   https://docs.noctalia.dev/development/plugins/runtime-api (noctalia.state, noctalia.getColor >= plugin_api 31)
 
 local ErrorLog = require("./lib/error_log.luau")
+local PanelDiagnostics = require("./lib/panel_diagnostics.luau")
 local PanelRows = require("./lib/panel_rows.luau")
 local QuickAdd = require("./lib/quick_add.luau")
 local TimeUtil = require("./lib/time_util.luau")
@@ -196,11 +197,16 @@ function onClearErrorLogClicked()
 	sendCommand({ action = "clear_error_log" })
 end
 
+function onTestConnectionClicked()
+	sendCommand({ action = "test_connection" })
+end
+
 function onCopyErrorLogClicked()
 	local entries = getErrorLogList()
 	local formatted = ErrorLog.formatForClipboard(entries, {
 		connected = (type(snapshot) == "table" and snapshot.connected == true),
 		lastError = (type(snapshot) == "table" and snapshot.lastError) or "",
+		diagnostics = (type(snapshot) == "table" and snapshot.diagnostics) or nil,
 	})
 	local copied = false
 	if type(noctalia.copyToClipboard) == "function" then
@@ -213,111 +219,6 @@ function onCopyErrorLogClicked()
 		panel.setWantsSecondTicks(wantsSecondTicks())
 		renderPanel()
 	end
-end
-
-local function buildErrorLogView(errorLog, colors)
-	local toolbarButtons = {
-		ui.button({
-			key = "error-log-copy",
-			glyph = "copy",
-			text = getCopyButtonText(),
-			controlSize = "sm",
-			variant = "primary",
-			tooltip = "Copy error log",
-			onClick = "onCopyErrorLogClicked",
-		}),
-	}
-	if #errorLog > 0 then
-		table.insert(toolbarButtons, ui.button({
-			key = "error-log-clear",
-			glyph = "trash",
-			text = "Clear",
-			controlSize = "sm",
-			variant = "ghost",
-			tooltip = "Clear error log",
-			onClick = "onClearErrorLogClicked",
-		}))
-	end
-	table.insert(toolbarButtons, ui.button({
-		key = "error-log-close",
-		text = "Close",
-		controlSize = "sm",
-		variant = "ghost",
-		onClick = "onCloseErrorLog",
-	}))
-
-	local entryNodes = {}
-	if #errorLog == 0 then
-		table.insert(entryNodes, ui.label({
-			key = "error-log-empty",
-			text = "No errors recorded in this session.",
-			color = colors.onSurfaceMuted,
-		}))
-	else
-		local startIdx = math.max(1, #errorLog - ErrorLog.MAX_ENTRIES + 1)
-		for i = #errorLog, startIdx, -1 do
-			local entry = errorLog[i]
-			if type(entry) == "table" then
-				local metaParts = {}
-				local ts = TimeUtil.sanitizeSingleLineText(entry.ts, 32)
-				if ts ~= "" then
-					table.insert(metaParts, ts)
-				end
-				local count = math.max(1, math.floor(tonumber(entry.count) or 1))
-				if count > 1 then
-					table.insert(metaParts, "(x" .. tostring(count) .. ")")
-				end
-				local source = TimeUtil.sanitizeSingleLineText(entry.source, 40)
-				if source ~= "" then
-					table.insert(metaParts, "[" .. source .. "]")
-				end
-				local method = TimeUtil.sanitizeSingleLineText(entry.method, 16)
-				local endpoint = TimeUtil.sanitizeSingleLineText(entry.endpoint, 120)
-				if method ~= "" and endpoint ~= "" then
-					table.insert(metaParts, method .. " " .. endpoint)
-				elseif endpoint ~= "" then
-					table.insert(metaParts, endpoint)
-				end
-				local status = math.max(0, math.floor(tonumber(entry.status) or 0))
-				table.insert(metaParts, "HTTP " .. tostring(status))
-
-				local msg = TimeUtil.sanitizeSingleLineText(entry.message, 300)
-				table.insert(entryNodes, ui.column({
-					key = "error-log-entry-" .. tostring(entry.id or i),
-					gap = 2,
-					paddingH = 8,
-					paddingV = 6,
-					radius = 6,
-					fill = colors.surfaceCard,
-				}, {
-					ui.label({
-						text = table.concat(metaParts, " · "),
-						fontSize = 11,
-						color = colors.onSurfaceMuted,
-					}),
-					ui.label({
-						text = msg ~= "" and msg or "Unknown error",
-						fontSize = 12,
-						color = colors.error,
-					}),
-				}))
-			end
-		end
-	end
-
-	return ui.column({ key = "error-log-view", gap = 8, flexGrow = 1 }, {
-		ui.row({ justify = "space_between", align = "center", gap = 6 }, {
-			ui.label({
-				text = "Error Log (" .. tostring(#errorLog) .. ")",
-				fontWeight = "bold",
-				fontSize = 13,
-				color = colors.onSurface,
-			}),
-			ui.row({ gap = 4, align = "center" }, toolbarButtons),
-		}),
-		ui.separator({ thickness = 1, color = colors.outline }),
-		ui.scroll({ gap = 6, flexGrow = 1 }, entryNodes),
-	})
 end
 
 function onStopTrackingClicked()
@@ -405,14 +306,25 @@ renderPanel = function()
 				errMsg = cleanErr
 			end
 		end
+		local diag = (type(snapshot) == "table" and type(snapshot.diagnostics) == "table") and snapshot.diagnostics or nil
+		local probeRunning = PanelDiagnostics.isProbeRunning(diag)
 		local offlineActions = {
+			ui.button({
+				key = "offline-test-connection",
+				glyph = "plug",
+				text = probeRunning and "Testing…" or "Test",
+				controlSize = "sm",
+				variant = "ghost",
+				tooltip = "Test Super Productivity connection",
+				onClick = "onTestConnectionClicked",
+			}),
 			ui.button({
 				key = "offline-copy-error",
 				glyph = "copy",
 				text = getCopyButtonText(),
 				controlSize = "sm",
 				variant = "ghost",
-				tooltip = "Copy error log",
+				tooltip = "Copy diagnostics & error log",
 				onClick = "onCopyErrorLogClicked",
 			}),
 		}
@@ -437,7 +349,12 @@ renderPanel = function()
 			ui.label({ text = errMsg, color = colors.error }),
 		}
 		if showErrorLog and #errorLog > 0 then
-			table.insert(offlineChildren, buildErrorLogView(errorLog, colors))
+			table.insert(offlineChildren, PanelDiagnostics.buildErrorLogView(snapshot, errorLog, colors, getCopyButtonText()))
+		elseif diag ~= nil and diag.probe ~= nil then
+			local probeNode = PanelDiagnostics.buildProbeCard(diag.probe, colors)
+			if probeNode ~= nil then
+				table.insert(offlineChildren, probeNode)
+			end
 		end
 		panel.render(ui.column({ gap = 12, padding = 16 }, offlineChildren))
 		return
@@ -587,7 +504,7 @@ renderPanel = function()
 	end
 
 	if showErrorLog then
-		table.insert(children, buildErrorLogView(errorLog, colors))
+		table.insert(children, PanelDiagnostics.buildErrorLogView(snapshot, errorLog, colors, getCopyButtonText()))
 		panel.render(ui.column({ gap = 8, padding = 12 }, children))
 		return
 	end

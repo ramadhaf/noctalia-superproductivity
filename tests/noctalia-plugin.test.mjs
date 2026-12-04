@@ -1501,3 +1501,72 @@ test("Diagnostics & Probe (Task 1): resolveTokenWithSource, sanitizeEndpoint, an
     assert(#bundle <= 16384 and utf8.len(bundle) ~= nil, "bundle must stay <= 16KB and valid UTF-8")
   `);
 });
+
+test("Service Diagnostics & Probe (Task 2): tracks latencies/tokenSource, runs 4-step test_connection probe, redacts secrets, and ignores stale callbacks", () => {
+  runNoctaliaLua(`
+    local secretTok = "probe-secret-777"
+    _test_host.config.api_url = "http://127.0.0.1:3876/ignored"
+    _test_host.config.api_token = secretTok
+    _test_host.nowMs = 1000000
+
+    local mode = "healthy"
+    _test_host.httpHandler = function(req)
+      _test_host.nowMs = _test_host.nowMs + 15
+      if mode == "offline" then
+        return { ok = false, status = 502, body = "Bad gateway echoing " .. secretTok }
+      end
+      if req.url:find("/health", 1, true) then
+        return { ok = true, status = 200, body = '{"ok":true}' }
+      elseif req.url:find("/tasks", 1, true) then
+        if req.method == "POST" then
+          return { ok = true, status = 200, body = '{"id":"new1"}' }
+        end
+        return { ok = true, status = 200, body = '[{"id":"t1","title":"One","isDone":false}]' }
+      elseif req.url:find("/tags", 1, true) then
+        return { ok = true, status = 200, body = '[{"id":"g1","title":"Work"}]' }
+      elseif req.url:find("/task-control/current", 1, true) then
+        return { ok = true, status = 200, body = "null" }
+      end
+      return { ok = true, status = 200, body = "{}" }
+    end
+
+    assert(loadfile(arg[1] .. "/service.luau"))()
+
+    -- 1. Poll diagnostics populated with sanitized endpoint, tokenSource, interval, latency, counts
+    local snap1 = noctalia.json.decode(_test_host.stateStore.snapshot_json)
+    assert(type(snap1.diagnostics) == "table", "snapshot must include diagnostics table")
+    assert(snap1.diagnostics.apiEndpoint == "http://127.0.0.1:3876", "diagnostics.apiEndpoint must strip path, got: " .. tostring(snap1.diagnostics.apiEndpoint))
+    assert(snap1.diagnostics.tokenSource == "config", "diagnostics.tokenSource must be 'config'")
+    assert(snap1.diagnostics.pollIntervalMs == 10000, "idle pollIntervalMs must be 10000, got: " .. tostring(snap1.diagnostics.pollIntervalMs))
+    assert(type(snap1.diagnostics.lastPollDurationMs) == "number" and snap1.diagnostics.lastPollDurationMs >= 15, "must record positive lastPollDurationMs")
+    assert(snap1.diagnostics.taskCount == 1 and snap1.diagnostics.tagCount == 1, "must record task and tag counts")
+
+    -- 2. Mutation latency tracked
+    noctalia.state.set("panel_cmd_json", noctalia.json.encode({ sender = "panel", seq = 7001, action = "quick_add", text = "Ship diagnostics" }))
+    local snap2 = noctalia.json.decode(_test_host.stateStore.snapshot_json)
+    assert(snap2.diagnostics.lastMutationAction == "quick_add", "must record lastMutationAction")
+    assert(type(snap2.diagnostics.lastMutationDurationMs) == "number" and snap2.diagnostics.lastMutationDurationMs >= 15, "must record lastMutationDurationMs")
+
+    -- 3. 4-step test_connection probe passes when healthy
+    noctalia.state.set("panel_cmd_json", noctalia.json.encode({ sender = "panel", seq = 7002, action = "test_connection" }))
+    local snap3 = noctalia.json.decode(_test_host.stateStore.snapshot_json)
+    local probe = snap3.diagnostics.probe
+    assert(type(probe) == "table" and probe.running == false and probe.ok == true, "healthy test_connection must pass")
+    assert(type(probe.steps) == "table" and #probe.steps == 4, "probe must contain 4 steps")
+    assert(probe.steps[1].id == "url" and probe.steps[1].ok == true)
+    assert(probe.steps[2].id == "token" and probe.steps[2].ok == true and probe.steps[2].detail == "source=config")
+    assert(probe.steps[3].id == "health" and probe.steps[3].ok == true and probe.steps[3].ms >= 15)
+    assert(probe.steps[4].id == "auth" and probe.steps[4].ok == true and probe.steps[4].ms >= 15)
+
+    -- 4. test_connection when /health fails skips auth and redacts echoed secret token
+    mode = "offline"
+    noctalia.state.set("panel_cmd_json", noctalia.json.encode({ sender = "panel", seq = 7003, action = "test_connection" }))
+    local rawSnap4 = _test_host.stateStore.snapshot_json
+    assert(rawSnap4:find(secretTok, 1, true) == nil, "probe failure snapshot must never leak secret token")
+    local snap4 = noctalia.json.decode(rawSnap4)
+    local probeFail = snap4.diagnostics.probe
+    assert(probeFail.running == false and probeFail.ok == false, "offline probe must report ok=false")
+    assert(probeFail.steps[3].id == "health" and probeFail.steps[3].ok == false and probeFail.steps[3].detail:find("[REDACTED]", 1, true) ~= nil)
+    assert(probeFail.steps[4].id == "auth" and probeFail.steps[4].ok == false and probeFail.steps[4].detail == "Skipped (health failed)")
+  `);
+});

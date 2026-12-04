@@ -25,14 +25,31 @@ local state = {
 	tasks = {},
 	tags = {},
 	token = "",
+	tokenSource = "missing",
 	authRetryDone = false,
 	rateLimitBackoffMs = 0,
+	pollIntervalMs = 4000,
+	lastPollDurationMs = nil,
+	lastMutationAction = "",
+	lastMutationDurationMs = nil,
 	pollGeneration = 0,
 	pollInFlight = false,
 	pendingRepoll = false,
+	probeGeneration = 0,
+	probe = nil,
 	quickAddSuccessSeq = 0,
 	lastCmdBySender = {},
 }
+
+local function nowMs()
+	if type(noctalia.nowMs) == "function" then
+		local t = tonumber(noctalia.nowMs())
+		if t then
+			return t
+		end
+	end
+	return os.time() * 1000
+end
 
 local function recordError(source, err, fallbackMessage)
 	local errTbl = type(err) == "table" and err or {}
@@ -58,20 +75,23 @@ end
 
 local function refreshToken()
 	local _, cfgToken = getConfigValues()
-	state.token = Api.resolveToken(cfgToken)
+	state.token, state.tokenSource = Api.resolveTokenWithSource(cfgToken)
 end
 
 local function updatePollSchedule()
 	local _, _, activeSec, idleSec = getConfigValues()
+	local intervalMs
 	if state.rateLimitBackoffMs > 0 then
-		noctalia.setUpdateInterval(state.rateLimitBackoffMs)
+		intervalMs = state.rateLimitBackoffMs
 	elseif not state.connected then
-		noctalia.setUpdateInterval(OFFLINE_BACKOFF_MS)
+		intervalMs = OFFLINE_BACKOFF_MS
 	elseif state.activeTask ~= nil then
-		noctalia.setUpdateInterval(activeSec * 1000)
+		intervalMs = activeSec * 1000
 	else
-		noctalia.setUpdateInterval(idleSec * 1000)
+		intervalMs = idleSec * 1000
 	end
+	state.pollIntervalMs = intervalMs
+	noctalia.setUpdateInterval(intervalMs)
 end
 
 local function applyRateLimitIfNeeded(err)
@@ -116,6 +136,7 @@ local function publishSnapshot()
 		end
 	end
 
+	local apiUrl = getConfigValues()
 	local payload = {
 		connected = state.connected,
 		lastError = state.lastError,
@@ -127,6 +148,19 @@ local function publishSnapshot()
 		tags = publicTags,
 		today = todayView,
 		yesterday = yesterdayView,
+		diagnostics = {
+			apiEndpoint = ErrorLog.sanitizeEndpoint(apiUrl),
+			tokenSource = state.tokenSource,
+			pollIntervalMs = state.pollIntervalMs,
+			rateLimitBackoffMs = state.rateLimitBackoffMs,
+			pollInFlight = state.pollInFlight,
+			lastPollDurationMs = state.lastPollDurationMs,
+			lastMutationAction = state.lastMutationAction,
+			lastMutationDurationMs = state.lastMutationDurationMs,
+			taskCount = #(state.tasks or {}),
+			tagCount = #(state.tags or {}),
+			probe = state.probe,
+		},
 	}
 
 	local ok, encoded = pcall(noctalia.json.encode, payload)
@@ -161,6 +195,7 @@ pollAll = function(force)
 	state.pendingRepoll = false
 	state.pollGeneration = state.pollGeneration + 1
 	local myGen = state.pollGeneration
+	local pollStartedMs = nowMs()
 
 	local apiUrl = getConfigValues()
 	if state.token == "" then
@@ -183,6 +218,7 @@ pollAll = function(force)
 			)
 			state.token = ""
 			state.pollInFlight = false
+			state.lastPollDurationMs = math.max(0, math.floor(nowMs() - pollStartedMs))
 			updatePollSchedule()
 			publishSnapshot()
 			if state.pendingRepoll then
@@ -206,6 +242,7 @@ pollAll = function(force)
 				return
 			end
 			state.pollInFlight = false
+			state.lastPollDurationMs = math.max(0, math.floor(nowMs() - pollStartedMs))
 			if firstErr ~= nil then
 				applyRateLimitIfNeeded(firstErr)
 				if handleAuthFailureIfNeeded(firstErr) then
@@ -272,6 +309,131 @@ pollAll = function(force)
 	end)
 end
 
+local function runConnectionProbe()
+	state.probeGeneration = state.probeGeneration + 1
+	local myProbeGen = state.probeGeneration
+	local apiUrl, cfgToken = getConfigValues()
+	local ranAt = os.date("%Y-%m-%d %H:%M:%S")
+	state.probe = {
+		running = true,
+		ranAt = ranAt,
+		ok = false,
+		steps = {},
+	}
+	publishSnapshot()
+
+	local resolvedToken, resolvedSource = Api.resolveTokenWithSource(cfgToken)
+	local validUrl = TimeUtil.validateHttpUrl(apiUrl, "http://127.0.0.1:3876")
+	local safeEndpoint = ErrorLog.sanitizeEndpoint(apiUrl)
+	local urlOk = validUrl ~= ""
+	local urlDetail = safeEndpoint
+	if not urlOk then
+		urlDetail = "Invalid API URL (must be http:// or https://)"
+	elseif resolvedToken ~= "" and not TimeUtil.isSafeForBearerToken(validUrl) then
+		urlOk = false
+		urlDetail = "Refused Bearer token over non-loopback HTTP"
+	end
+
+	local steps = {
+		{
+			id = "url",
+			label = "API URL",
+			ok = urlOk,
+			ms = 0,
+			detail = urlDetail,
+		},
+		{
+			id = "token",
+			label = "API Token",
+			ok = resolvedToken ~= "",
+			ms = 0,
+			detail = (resolvedToken ~= "") and ("source=" .. resolvedSource) or "missing (no config token or token file)",
+		},
+	}
+
+	local function finishProbe()
+		if myProbeGen ~= state.probeGeneration then
+			return
+		end
+		local allOk = true
+		for _, step in ipairs(steps) do
+			if step.ok ~= true then
+				allOk = false
+				break
+			end
+		end
+		state.probe = {
+			running = false,
+			ranAt = ranAt,
+			ok = allOk,
+			steps = steps,
+		}
+		publishSnapshot()
+	end
+
+	if not urlOk then
+		table.insert(steps, { id = "health", label = "GET /health", ok = false, ms = 0, detail = "Skipped (invalid URL)" })
+		table.insert(steps, { id = "auth", label = "Auth /current", ok = false, ms = 0, detail = "Skipped (invalid URL)" })
+		finishProbe()
+		return
+	end
+
+	local healthStartMs = nowMs()
+	Api.checkHealth(apiUrl, function(healthErr, healthy)
+		if myProbeGen ~= state.probeGeneration then
+			return
+		end
+		local healthMs = math.max(0, math.floor(nowMs() - healthStartMs))
+		local healthOk = (healthErr == nil and healthy == true)
+		local healthDetail = "HTTP 200 OK"
+		if not healthOk then
+			local rawMsg = (type(healthErr) == "table" and healthErr.message) or "Super Productivity is offline"
+			healthDetail = ErrorLog.redactSecrets(rawMsg, resolvedToken, 180)
+		end
+		table.insert(steps, {
+			id = "health",
+			label = "GET /health",
+			ok = healthOk,
+			ms = healthMs,
+			detail = healthDetail,
+		})
+
+		if not healthOk then
+			table.insert(steps, {
+				id = "auth",
+				label = "Auth /current",
+				ok = false,
+				ms = 0,
+				detail = "Skipped (health failed)",
+			})
+			finishProbe()
+			return
+		end
+
+		local authStartMs = nowMs()
+		Api.getCurrentTask(apiUrl, resolvedToken, function(authErr)
+			if myProbeGen ~= state.probeGeneration then
+				return
+			end
+			local authMs = math.max(0, math.floor(nowMs() - authStartMs))
+			local authOk = (authErr == nil)
+			local authDetail = "HTTP 200 OK"
+			if not authOk then
+				local rawMsg = (type(authErr) == "table" and authErr.message) or "Auth check failed"
+				authDetail = ErrorLog.redactSecrets(rawMsg, resolvedToken, 180)
+			end
+			table.insert(steps, {
+				id = "auth",
+				label = "Auth /current",
+				ok = authOk,
+				ms = authMs,
+				detail = authDetail,
+			})
+			finishProbe()
+		end)
+	end)
+end
+
 local function handleCommand(cmd, defaultSender)
 	if type(cmd) ~= "table" then
 		return
@@ -292,8 +454,11 @@ local function handleCommand(cmd, defaultSender)
 	local activeId = (state.activeTask and state.activeTask.id) and tostring(state.activeTask.id) or nil
 
 	local actionName = tostring(cmd.action or "action")
+	local mutationStartedMs = nowMs()
 
 	local function afterMutation(err, isQuickAdd)
+		state.lastMutationAction = actionName
+		state.lastMutationDurationMs = math.max(0, math.floor(nowMs() - mutationStartedMs))
 		if err then
 			applyRateLimitIfNeeded(err)
 			state.lastError = recordError(actionName, err, "Action failed")
@@ -322,6 +487,8 @@ local function handleCommand(cmd, defaultSender)
 		state.errorLog = {}
 		state.lastError = ""
 		publishSnapshot()
+	elseif cmd.action == "test_connection" then
+		runConnectionProbe()
 	elseif cmd.action == "start" and cmd.taskId then
 		Api.startTask(apiUrl, state.token, tostring(cmd.taskId), onMutationDone)
 	elseif cmd.action == "stop" then
@@ -368,6 +535,8 @@ function onConfigChanged()
 	state.pollGeneration = state.pollGeneration + 1
 	state.pollInFlight = false
 	state.pendingRepoll = false
+	state.probeGeneration = state.probeGeneration + 1
+	state.probe = nil
 	state.authRetryDone = false
 	state.rateLimitBackoffMs = 0
 	state.token = ""

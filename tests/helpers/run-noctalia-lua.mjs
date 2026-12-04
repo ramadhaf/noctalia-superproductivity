@@ -193,6 +193,7 @@ _G._test_host = {
   httpCalls = {},
   httpHandler = nil,
   updateIntervalMs = nil,
+  nowMs = nil,
   toggledPanels = {},
   clipboardCalls = {},
   clipboardOk = true,
@@ -207,6 +208,12 @@ _G.noctalia = {
   getenv = function(k) return _G._test_host.env[k] end,
   readFile = function(p) return _G._test_host.files[p] end,
   setUpdateInterval = function(ms) _G._test_host.updateIntervalMs = ms end,
+  nowMs = function()
+    if type(_G._test_host.nowMs) == "number" then
+      return _G._test_host.nowMs
+    end
+    return os.time() * 1000
+  end,
   togglePanel = function(id) table.insert(_G._test_host.toggledPanels, id) end,
   copyToClipboard = function(text, mime)
     table.insert(_G._test_host.clipboardCalls, { text = text, mime = mime })

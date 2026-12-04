@@ -187,7 +187,7 @@ local function dedupTasks(matched, allTaskIds, activeTaskId)
 			end
 		end
 	end
-	return out
+	return out, seenIds
 end
 
 function M.computeActiveElapsedMs(task, nowMs)
@@ -203,7 +203,11 @@ function M.computeActiveElapsedMs(task, nowMs)
 	return baseSpent
 end
 
-local function buildDayFromIndex(dayKey, targetDate, targetStartMs, targetEndMs, matched, allTaskIds, taskById, childrenByParent, tagTitleById, activeTaskId, activeTaskElapsedMs, today)
+local function buildDayFromIndex(dayKey, targetDate, targetStartMs, matched, index, activeTaskId, activeTaskElapsedMs, today)
+	local allTaskIds = index.allTaskIds
+	local taskById = index.taskById
+	local childrenByParent = index.childrenByParent
+	local tagTitleById = index.tagTitleById
 	local function resolveTaskSubtasks(parentTask, parentIdStr)
 		local out = {}
 		local seen = {}
@@ -252,7 +256,7 @@ local function buildDayFromIndex(dayKey, targetDate, targetStartMs, targetEndMs,
 		return out, #out, doneCount
 	end
 
-	local deduped = dedupTasks(matched, allTaskIds, activeTaskId)
+	local deduped, dedupedIds = dedupTasks(matched, allTaskIds, activeTaskId)
 	local queued = {}
 	local done = {}
 	local loggedTotalMs = 0
@@ -272,15 +276,22 @@ local function buildDayFromIndex(dayKey, targetDate, targetStartMs, targetEndMs,
 		local progress = (estMs > 0) and math.min(1, spentMs / estMs) or 0
 		local isOverEstimate = (estMs > 0) and (spentMs > estMs)
 
-		local dayLogged, hasMap = timeSpentOnDayMs(task, targetDate)
-		if dayKey == "today" then
-			if not hasMap then
-				dayLogged = spentMs
-			elseif isActive then
-				dayLogged = dayLogged + math.max(0, spentMs - baseTotalSpent)
+		local hasParentInView = (task.parentId ~= nil and task.parentId ~= "" and dedupedIds[tostring(task.parentId)] == true)
+		if hasParentInView then
+			if dayKey == "today" and isActive then
+				loggedTotalMs = loggedTotalMs + math.max(0, spentMs - baseTotalSpent)
 			end
+		else
+			local dayLogged, hasMap = timeSpentOnDayMs(task, targetDate)
+			if dayKey == "today" then
+				if not hasMap then
+					dayLogged = spentMs
+				elseif isActive then
+					dayLogged = dayLogged + math.max(0, spentMs - baseTotalSpent)
+				end
+			end
+			loggedTotalMs = loggedTotalMs + dayLogged
 		end
-		loggedTotalMs = loggedTotalMs + dayLogged
 
 		local taskTags = {}
 		local taskTagIds = {}
@@ -329,7 +340,7 @@ local function buildDayFromIndex(dayKey, targetDate, targetStartMs, targetEndMs,
 			table.insert(done, item)
 		else
 			table.insert(queued, item)
-			if estMs > spentMs then
+			if not hasParentInView and estMs > spentMs then
 				remainingMs = remainingMs + (estMs - spentMs)
 			end
 		end
@@ -410,16 +421,19 @@ function M.buildTodayAndYesterday(allTasks, activeTaskId, activeTaskElapsedMs, t
 		end
 	end
 
+	local index = {
+		allTaskIds = allTaskIds,
+		taskById = taskById,
+		childrenByParent = childrenByParent,
+		tagTitleById = tagTitleById,
+	}
+
 	local todayView = buildDayFromIndex(
 		"today",
 		today,
 		todayStartMs,
-		todayEndMs,
 		matchedToday,
-		allTaskIds,
-		taskById,
-		childrenByParent,
-		tagTitleById,
+		index,
 		activeTaskId,
 		activeTaskElapsedMs,
 		today
@@ -428,12 +442,8 @@ function M.buildTodayAndYesterday(allTasks, activeTaskId, activeTaskElapsedMs, t
 		"yesterday",
 		yesterday,
 		yestStartMs,
-		yestEndMs,
 		matchedYesterday,
-		allTaskIds,
-		taskById,
-		childrenByParent,
-		tagTitleById,
+		index,
 		activeTaskId,
 		activeTaskElapsedMs,
 		today

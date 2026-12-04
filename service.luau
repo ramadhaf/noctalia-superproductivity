@@ -14,11 +14,11 @@ local TimeUtil = require("./lib/time_util.luau")
 local OFFLINE_BACKOFF_MS = 20000
 local RATE_LIMIT_BASE_MS = 5000
 local RATE_LIMIT_MAX_MS = 60000
+local MAX_CMD_BYTES = 16384 -- 16 KB cap on state command payloads before json.decode
 
 local state = {
 	connected = false,
 	lastError = "",
-	polledAtMs = 0,
 	activeTask = nil,
 	tasks = {},
 	tags = {},
@@ -250,7 +250,7 @@ local function handleCommand(cmd, defaultSender)
 	if type(cmd) ~= "table" then
 		return
 	end
-	local sender = (type(cmd.sender) == "string" and cmd.sender ~= "") and cmd.sender or defaultSender
+	local sender = defaultSender
 	local seq = tonumber(cmd.seq)
 	if seq ~= nil then
 		if state.lastCmdBySender[sender] == seq then
@@ -278,24 +278,28 @@ local function handleCommand(cmd, defaultSender)
 			return
 		end
 		state.lastError = ""
-		if isQuickAdd then
+		if isQuickAdd == true then
 			state.quickAddSuccessSeq = state.quickAddSuccessSeq + 1
 		end
 		pollAll(true)
 	end
 
+	local function onMutationDone(err)
+		afterMutation(err, false)
+	end
+
 	if cmd.action == "refresh" then
 		pollAll(true)
 	elseif cmd.action == "start" and cmd.taskId then
-		Api.startTask(apiUrl, state.token, tostring(cmd.taskId), afterMutation)
+		Api.startTask(apiUrl, state.token, tostring(cmd.taskId), onMutationDone)
 	elseif cmd.action == "stop" then
-		Api.stopTracking(apiUrl, state.token, afterMutation)
+		Api.stopTracking(apiUrl, state.token, onMutationDone)
 	elseif cmd.action == "set_done" and cmd.taskId then
-		Api.setTaskDone(apiUrl, state.token, tostring(cmd.taskId), cmd.isDone == true, activeId, afterMutation)
+		Api.setTaskDone(apiUrl, state.token, tostring(cmd.taskId), cmd.isDone == true, activeId, onMutationDone)
 	elseif cmd.action == "defer" and cmd.taskId and type(cmd.dueDay) == "string" then
-		Api.deferTask(apiUrl, state.token, tostring(cmd.taskId), cmd.dueDay, activeId, afterMutation)
+		Api.deferTask(apiUrl, state.token, tostring(cmd.taskId), cmd.dueDay, activeId, onMutationDone)
 	elseif cmd.action == "delete" and cmd.taskId then
-		Api.deleteTask(apiUrl, state.token, tostring(cmd.taskId), activeId, afterMutation)
+		Api.deleteTask(apiUrl, state.token, tostring(cmd.taskId), activeId, onMutationDone)
 	elseif cmd.action == "quick_add" and type(cmd.text) == "string" then
 		local parsed = QuickAdd.parse(cmd.text, state.tags, TimeUtil.getTodayDateString())
 		if not parsed.ok then
@@ -311,7 +315,7 @@ end
 
 local function watchCommandChannel(keyName, senderName)
 	noctalia.state.watch(keyName, function(raw)
-		if type(raw) ~= "string" or raw == "" then
+		if type(raw) ~= "string" or raw == "" or #raw > MAX_CMD_BYTES then
 			return
 		end
 		local ok, cmd = pcall(noctalia.json.decode, raw)

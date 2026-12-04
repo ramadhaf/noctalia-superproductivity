@@ -11,6 +11,7 @@ local M = {}
 
 local DEFAULT_BASE_URL = "http://127.0.0.1:3876"
 local MAX_TOKEN_CHARS = 512
+local MAX_RESPONSE_BYTES = 4194304 -- 4 MB cap before json.decode
 
 local function countKeys(tbl)
 	local n = 0
@@ -47,7 +48,7 @@ local function unwrapData(payload)
 end
 
 local function isSafeTokenPath(p)
-	if p == "" or TimeUtil.hasControlChars(p) then
+	if p == "" or p:sub(1, 1) ~= "/" or TimeUtil.hasControlChars(p) then
 		return false
 	end
 	if p:find("/%.%./") or p:sub(-3) == "/.." or p:sub(1, 3) == "../" then
@@ -157,6 +158,10 @@ local function request(baseUrl, token, method, endpoint, payload, callback, rawJ
 		local status = tonumber(res.status) or 0
 		if status >= 200 and status < 300 then
 			local rawBody = type(res.body) == "string" and res.body or ""
+			if #rawBody > MAX_RESPONSE_BYTES then
+				finish({ status = status, message = "HTTP response too large" }, nil)
+				return
+			end
 			if not rawBody:find("%S") then
 				finish(nil, nil)
 				return

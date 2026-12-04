@@ -1,6 +1,6 @@
 # Super Productivity — Noctalia v5 Plugin
 
-Workday cockpit Noctalia v5 Luau plugin (`plugin_api = 47`, verified on Noctalia v5.6.0) for [Super Productivity](https://super-productivity.com/)'s local REST API (`http://127.0.0.1:3876`).
+Workday cockpit Noctalia v5 Luau plugin (`plugin_api = 56`, verified on Noctalia v5.6.0) for [Super Productivity](https://super-productivity.com/)'s local REST API (`http://127.0.0.1:3876`).
 
 ## Features
 
@@ -13,6 +13,7 @@ Workday cockpit Noctalia v5 Luau plugin (`plugin_api = 47`, verified on Noctalia
   - Quick-Add input (`#tag`, `~30m` / `30m` / `1.5h` / `1h30m`, `@today` / `@tomorrow` / `@YYYY-MM-DD`) with live parsed preview pill chips.
   - Clickable Tag Filter Bar (`All` + day's non-`TODAY` tags).
   - Dense task rows with per-task `ui.progress` bars (turns `error` color when over-estimate), inline tag chips, icon-only Start/Stop & Done/Reopen buttons, and a single-row expandable drawer with subtasks (Start/Stop + Done/Reopen), `Defer → Tomorrow`, and two-click `Delete` confirmation.
+  - **In-Memory Rolling Error Log & Copy Button**: Compact header toggle (with error count badge) opening an inline scrollable log of the last 25 structured, token-redacted errors (with consecutive duplicate collapsing), plus one-click **Copy** (via `noctalia.copyToClipboard`) and **Clear** controls in the log view, connected error strip, and disconnected screen.
 
 ## Local Install & Development
 
@@ -69,4 +70,5 @@ noctalia plugins lint .
 
 1. **`PATCH` support in `noctalia.http`**: `lib/api.luau` uses `method = "PATCH"` for `PATCH /tasks/:id` (`setTaskDone`). Verify toggling Done/Reopen works against Super Productivity.
 2. **Inline function callbacks on `ui.button`**: `lib/panel_rows.luau` passes closures to `onClick` on dynamic task-row buttons (`buildTaskRow`). Official docs confirm `onClick` accepts a callback function or global function name; verify closures survive re-renders on v5.6.0.
-3. **Bar widget & desktop sticky note glyph names**: `widget.luau` uses Tabler glyph names `"clock"`, `"clock-off"`, `"player-play"`, and `"checklist"`; `desktop_widget.luau` uses `"pin"`, `"circle"`, `"player-play"`, and `"clock-off"` (`/usr/share/noctalia/assets/fonts/tabler.json`).
+3. **Bar widget, panel & desktop sticky note glyph names**: `widget.luau` uses Tabler glyph names `"clock"`, `"clock-off"`, `"player-play"`, and `"checklist"`; `desktop_widget.luau` uses `"pin"`, `"circle"`, `"player-play"`, and `"clock-off"`; `panel.luau` Error Log controls use `"alert-triangle"`, `"file-text"`, `"copy"`, and `"trash"` (`/usr/share/noctalia/assets/fonts/tabler.json`).
+4. **Native clipboard (`noctalia.copyToClipboard`)**: `panel.luau` calls `noctalia.copyToClipboard(text, "text/plain")` (`plugin_api = 56`, Noctalia v5.6.0) with a guarded fallback showing `"Copy failed"` if unavailable; verify pasting copied error logs on a live Wayland session.

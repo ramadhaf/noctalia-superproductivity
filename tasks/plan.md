@@ -1,60 +1,73 @@
-# Implementation Plan: Release v1.1.1 (Bug Fixes, Security Hardening & UI Refactor)
+# Implementation Plan: Error Log & Copy Button
+
+Source spec: [spec/SPEC-error-log-copy.md](../spec/SPEC-error-log-copy.md)
 
 ## Overview
 
-Package the completed `v1.1.0` code-review remediation and security-hardening work into clean, verifiable atomic commits, update release documentation (`CHANGELOG.md` and `README.md`), bump `plugin.toml` to `1.1.1`, and tag `v1.1.1` following the project's SemVer and Keep a Changelog conventions.
+Add an in-memory rolling error log (last 25 entries, with consecutive duplicate collapsing and Bearer/token redaction) in `service.luau` backed by a new pure helper module `lib/error_log.luau`, and expose a compact, toggleable Error Log view with one-click **Copy** and **Clear** actions in `panel.luau` (including direct Copy and Log access on the disconnected screen) using Noctalia v5.6.0's native `noctalia.copyToClipboard(text, "text/plain")` (`plugin_api = 56`).
 
-## Architecture & Release Decisions
+## Architecture Decisions
 
-- **Patch version bump (`1.1.0` → `1.1.1`):** All changes are backwards-compatible bug fixes, security hardening, and internal module refactoring with zero breaking manifest/API/IPC changes.
-- **Atomic commits that stay green:** Split the uncommitted working tree into logical commits (`fix:` / `security:` vs `refactor:`) rather than a single monolithic commit, verifying `node --test` passes before finalizing.
-- **Dedicated release commit:** Match `v1.1.0` (`e63e8ba`) by keeping `plugin.toml`, `CHANGELOG.md`, and `README.md` release prep in a standalone `chore(release): prepare v1.1.1` commit tagged with annotated tag `v1.1.1`.
-- **No unrequested push:** Do not push commits or tags to `origin` until explicitly approved by the human.
+- **Bump `plugin_api` from `47` to `56` (`plugin.toml`):** Enables native `noctalia.copyToClipboard(text, "text/plain")` directly in `panel.luau` (verified on local `noctalia v5.6.0`), avoiding external clipboard binaries (`wl-copy`/`xclip`) and subprocess spawning.
+- **Pure helper module (`lib/error_log.luau`):** Isolates ring-buffer capping (25 entries), consecutive duplicate collapsing (`count` + `lastTs`), O(N) plain-string secret redaction, and 16 KB-capped plain-text clipboard formatting so it is independently unit-testable and reusable by both `service.luau` and `panel.luau`.
+- **Additive API error metadata (`lib/api.luau`):** Attach `method` and `endpoint` (path only, never full URL with credentials) to error tables returned by `request(...)`, preserving backward compatibility with existing `{ status, message }` callers.
+- **Service owns log state, Panel owns view state:** `service.luau` records errors into `state.errorLog`, publishes `errorLog` in `snapshot_json`, and handles `action = "clear_error_log"` over `panel_cmd_json`. `panel.luau` owns `showErrorLog` and brief `"Copied"` feedback state (`copiedFeedbackUntil`), keeping `widget.luau` and `desktop_widget.luau` untouched.
+- **Log survives successful polls:** A subsequent successful poll clears `state.lastError` (hiding the connected error strip) while preserving `state.errorLog` until the user clicks **Clear** or Noctalia restarts.
 
 ## Dependency Graph
 
 ```text
-Task 1: Split working tree into clean atomic commits (fix/security + refactor/docs)
+Task 1: lib/error_log.luau (ring buffer, dedup, redaction, clipboard formatter) + unit tests
     │
     ▼
-Checkpoint 1: Working Tree Clean & All Tests Pass
+Task 2: lib/api.luau (method/endpoint metadata) + service.luau (state.errorLog, snapshot, clear_error_log) + tests
     │
     ▼
-Task 2: Update README.md and add [1.1.1] entry to CHANGELOG.md
+Checkpoint 1: Core Error Capture & Redaction Verified
     │
     ▼
-Task 3: Bump plugin.toml to 1.1.1, commit chore(release), and tag v1.1.1
+Task 3: plugin.toml (plugin_api = 56) + test host clipboard shim + panel.luau (Error Log UI, Copy & Clear) + tests
     │
     ▼
-Checkpoint 2: Release v1.1.1 Verified & Ready to Push
+Task 4: Update AGENTS.md, README.md, and mark spec/SPEC-error-log-copy.md implemented
+    │
+    ▼
+Checkpoint 2: Feature Complete & Ready for Review
 ```
 
 ## Task List
 
-### Phase 1: Atomic Commits
-- [x] Task 1: Split current working tree changes into clean atomic commits (`tasks/todo.md`)
+### Phase 1: Foundation & Service Capture
+- [x] Task 1: Implement `lib/error_log.luau` (ring buffer, deduplication, secret redaction, clipboard formatter) and unit tests (`tasks/todo.md`)
+- [x] Task 2: Enrich `lib/api.luau` errors with `method`/`endpoint` and integrate `state.errorLog` + `clear_error_log` in `service.luau` (`tasks/todo.md`)
 
-### Checkpoint 1: Commits Verified
-- [x] `git status --short` is clean
-- [x] `node --test` passes 25/25 tests and `noctalia plugins lint .` reports 0 errors, 0 warnings
+### Checkpoint 1: Core Error Capture & Redaction Verified
+- [x] `node --test` passes all existing + new `error_log` and `service` tests
+- [x] `noctalia plugins lint .` exits 0 with 0 warnings
 
-### Phase 2: Release Preparation
-- [x] Task 2: Update `README.md` (`lib/panel_rows.luau` reference) and add `## [1.1.1]` section to `CHANGELOG.md` (`tasks/todo.md`)
-- [x] Task 3: Bump `version = "1.1.1"` in `plugin.toml`, create `chore(release): prepare v1.1.1` commit, and create annotated tag `v1.1.1` (`tasks/todo.md`)
+### Phase 2: Panel UI, Clipboard & Docs
+- [x] Task 3: Bump `plugin_api = 56`, shim `noctalia.copyToClipboard` in test harness, and build Error Log + Copy/Clear UI in `panel.luau` (`tasks/todo.md`)
+- [x] Task 4: Update `AGENTS.md`, `README.md`, and `spec/SPEC-error-log-copy.md` status (`tasks/todo.md`)
 
-### Checkpoint 2: Release Ready
-- [x] `node --test` and `noctalia plugins lint .` pass on the tagged `v1.1.1` commit
-- [x] `git log -n 5 --oneline` and `git show --stat v1.1.1` reviewed and clean
-- [x] Awaiting human confirmation before `git push origin main --follow-tags`
+### Checkpoint 2: Feature Complete & Ready for Review
+- [x] All acceptance criteria from `spec/SPEC-error-log-copy.md` met
+- [x] `node --test` and `noctalia plugins lint .` pass with 0 errors and 0 warnings
+- [x] `widget.luau` and `desktop_widget.luau` untouched; ready for human review
+
+## Parallelization Opportunities
+
+- **Must be sequential:** Task 1 → Task 2 → Task 3 (each layer depends on the module/snapshot contract from the previous task).
+- **Safe to combine or run last:** Task 4 (documentation & spec status) runs once implementation and tests are green.
 
 ## Risks and Mitigations
 
 | Risk | Impact | Mitigation |
 |------|--------|------------|
-| Splitting `tests/noctalia-plugin.test.mjs` across commits breaks an intermediate commit | Med | Keep tightly coupled test + code changes together in each commit, or run `node --test` against staged state before committing |
-| Accidentally committing untracked scratch/temp files | Low | Inspect `git status --short` and `git diff --cached --stat` before every `git commit` |
-| `plugin.toml` version bump introduces lint warning | Low | Run `node --test` (which executes `noctalia plugins lint .`) after editing `plugin.toml` and before tagging |
+| Active API token contains Lua pattern magic characters (`%`, `-`, `.`, `+`) causing broken or partial redaction | High | Use plain-string `string.find(s, token, init, true)` loop in `redactSecrets` (zero pattern interpretation) and test tokens containing magic characters |
+| Offline polling floods all 25 log slots with identical unreachable errors, pushing out earlier root-cause errors | Med | Collapse consecutive identical `(source, method, endpoint, status, message)` entries by incrementing `count` and updating `lastTs` |
+| `panel.luau` `"Copied"` feedback stays stuck when no active task timer is ticking | Low | Enable `panel.setWantsSecondTicks(true)` while `copiedFeedbackUntil > os.time()` (in addition to `UiShared.isActiveRunning(snapshot)`), and clear feedback on `onClose()` |
+| Tabler glyph names (`alert-triangle`, `file-text`, `copy`, `trash`) or `copyToClipboard` behavior differ on live Noctalia | Low | Guard `noctalia.copyToClipboard` with a `type(...) == "function"` check, verify `noctalia plugins lint .`, and note live-verification check in `README.md` |
 
 ## Open Questions
 
-- After `v1.1.1` is committed and tagged locally, would you also like me to push `main` and the `v1.1.1` tag to `origin`?
+- None — ready for human review and approval before starting Task 1.

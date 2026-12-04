@@ -4,6 +4,20 @@ All notable changes to the **Super Productivity Noctalia v5 Plugin** (`superprod
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] - 2026-12-04
+
+### Added
+- **In-memory rolling Error Log (`lib/error_log.luau`, `service.luau`):** Records the last 25 structured API, health, poll, mutation, and quick-add errors with timestamps, source, HTTP method/endpoint, and status, collapsing consecutive identical errors (`count` + `lastTs`) and preserving history across subsequent healthy polls.
+- **Panel Error Log view & one-click Copy (`panel.luau`):** Added a compact header toggle button (with error count badge), an inline scrollable newest-first Error Log view with **Copy**, **Clear**, and **Close** actions, a direct **Copy** button on the connected error strip, and **Copy** + **Log (N)** controls on the disconnected screen with brief `"Copied"` / `"Copy failed"` feedback.
+- **Test coverage:** Added `noctalia.copyToClipboard` shim to `tests/helpers/run-noctalia-lua.mjs` and unit, security, service, and panel behavioral tests in `tests/noctalia-plugin.test.mjs`.
+
+### Changed
+- **Manifest API level (`plugin.toml`):** Bumped `plugin_api` from `47` to `56` (Noctalia v5.6.0) to use native `noctalia.copyToClipboard(text, "text/plain")` with zero external CLI dependencies.
+- **API error metadata (`lib/api.luau`):** Attached `method` and `endpoint` (path only) to returned error tables while keeping `{ status, message }` backward-compatible.
+
+### Security
+- **Secret redaction & bounded output (`lib/error_log.luau`, `service.luau`, `panel.luau`):** Redacted active API tokens (plain-string matching, safe against Lua pattern magic characters) and case-insensitive `Bearer` / `Basic` auth credentials to `[REDACTED]` before storing in `state.errorLog` or `state.lastError` and before copying to the clipboard; enforced a 25-entry render/format bound and UTF-8-safe 16 KB clipboard cap.
+
 ## [1.1.1] - 2026-12-04
 
 ### Fixed

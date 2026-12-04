@@ -112,7 +112,7 @@ function M.buildProbeCard(probe, colors)
 				local verdict = ok and "PASS" or "FAIL"
 				local label = TimeUtil.sanitizeSingleLineText(step.label or step.id or "Step", 32)
 				local ms = math.max(0, math.floor(tonumber(step.ms) or 0))
-				local detail = TimeUtil.sanitizeSingleLineText(step.detail, 140)
+				local detail = ErrorLog.redactSecrets(step.detail, "", 140)
 				local desc = label .. " (" .. tostring(ms) .. "ms)"
 				if detail ~= "" then
 					desc = desc .. " · " .. detail
@@ -226,7 +226,7 @@ function M.buildErrorLogView(snapshot, errorLog, colors, copyBtnText)
 				local status = math.max(0, math.floor(tonumber(entry.status) or 0))
 				table.insert(metaParts, "HTTP " .. tostring(status))
 
-				local msg = TimeUtil.sanitizeSingleLineText(entry.message, 300)
+				local msg = ErrorLog.redactSecrets(entry.message, "", 300)
 				table.insert(entryNodes, ui.column({
 					key = "error-log-entry-" .. tostring(entry.id or i),
 					gap = 2,

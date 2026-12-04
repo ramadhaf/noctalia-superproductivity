@@ -41,7 +41,7 @@ local state = {
 	lastCmdBySender = {},
 }
 
-local function nowMs()
+local function getNowMs()
 	if type(noctalia.nowMs) == "function" then
 		local t = tonumber(noctalia.nowMs())
 		if t then
@@ -105,7 +105,7 @@ local function applyRateLimitIfNeeded(err)
 end
 
 local function publishSnapshot()
-	local nowMs = os.time() * 1000
+	local nowMs = getNowMs()
 	local activeId = nil
 	local activeElapsed = 0
 	local activePayload = nil
@@ -195,7 +195,7 @@ pollAll = function(force)
 	state.pendingRepoll = false
 	state.pollGeneration = state.pollGeneration + 1
 	local myGen = state.pollGeneration
-	local pollStartedMs = nowMs()
+	local pollStartedMs = getNowMs()
 
 	local apiUrl = getConfigValues()
 	if state.token == "" then
@@ -218,7 +218,7 @@ pollAll = function(force)
 			)
 			state.token = ""
 			state.pollInFlight = false
-			state.lastPollDurationMs = math.max(0, math.floor(nowMs() - pollStartedMs))
+			state.lastPollDurationMs = math.max(0, math.floor(getNowMs() - pollStartedMs))
 			updatePollSchedule()
 			publishSnapshot()
 			if state.pendingRepoll then
@@ -242,7 +242,7 @@ pollAll = function(force)
 				return
 			end
 			state.pollInFlight = false
-			state.lastPollDurationMs = math.max(0, math.floor(nowMs() - pollStartedMs))
+			state.lastPollDurationMs = math.max(0, math.floor(getNowMs() - pollStartedMs))
 			if firstErr ~= nil then
 				applyRateLimitIfNeeded(firstErr)
 				if handleAuthFailureIfNeeded(firstErr) then
@@ -334,6 +334,16 @@ local function runConnectionProbe()
 		urlDetail = "Refused Bearer token over non-loopback HTTP"
 	end
 
+	local tokenOk = resolvedToken ~= "" and not TimeUtil.hasControlChars(resolvedToken)
+	local tokenDetail
+	if resolvedToken == "" then
+		tokenDetail = "missing (no config token or token file)"
+	elseif TimeUtil.hasControlChars(resolvedToken) then
+		tokenDetail = "Invalid API token (contains control characters)"
+	else
+		tokenDetail = "source=" .. resolvedSource
+	end
+
 	local steps = {
 		{
 			id = "url",
@@ -345,9 +355,9 @@ local function runConnectionProbe()
 		{
 			id = "token",
 			label = "API Token",
-			ok = resolvedToken ~= "",
+			ok = tokenOk,
 			ms = 0,
-			detail = (resolvedToken ~= "") and ("source=" .. resolvedSource) or "missing (no config token or token file)",
+			detail = tokenDetail,
 		},
 	}
 
@@ -378,12 +388,12 @@ local function runConnectionProbe()
 		return
 	end
 
-	local healthStartMs = nowMs()
+	local healthStartMs = getNowMs()
 	Api.checkHealth(apiUrl, function(healthErr, healthy)
 		if myProbeGen ~= state.probeGeneration then
 			return
 		end
-		local healthMs = math.max(0, math.floor(nowMs() - healthStartMs))
+		local healthMs = math.max(0, math.floor(getNowMs() - healthStartMs))
 		local healthOk = (healthErr == nil and healthy == true)
 		local healthDetail = "HTTP 200 OK"
 		if not healthOk then
@@ -410,12 +420,12 @@ local function runConnectionProbe()
 			return
 		end
 
-		local authStartMs = nowMs()
+		local authStartMs = getNowMs()
 		Api.getCurrentTask(apiUrl, resolvedToken, function(authErr)
 			if myProbeGen ~= state.probeGeneration then
 				return
 			end
-			local authMs = math.max(0, math.floor(nowMs() - authStartMs))
+			local authMs = math.max(0, math.floor(getNowMs() - authStartMs))
 			local authOk = (authErr == nil)
 			local authDetail = "HTTP 200 OK"
 			if not authOk then
@@ -454,11 +464,11 @@ local function handleCommand(cmd, defaultSender)
 	local activeId = (state.activeTask and state.activeTask.id) and tostring(state.activeTask.id) or nil
 
 	local actionName = tostring(cmd.action or "action")
-	local mutationStartedMs = nowMs()
+	local mutationStartedMs = getNowMs()
 
 	local function afterMutation(err, isQuickAdd)
 		state.lastMutationAction = actionName
-		state.lastMutationDurationMs = math.max(0, math.floor(nowMs() - mutationStartedMs))
+		state.lastMutationDurationMs = math.max(0, math.floor(getNowMs() - mutationStartedMs))
 		if err then
 			applyRateLimitIfNeeded(err)
 			state.lastError = recordError(actionName, err, "Action failed")

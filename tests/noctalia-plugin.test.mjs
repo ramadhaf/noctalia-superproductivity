@@ -1688,3 +1688,98 @@ test("Panel Diagnostics & Probe UI (Task 3): telemetry strip, Test button, PASS/
     onClose()
   `);
 });
+
+test("Code Review & Security Audit Fixes: stale probe guard, control-char token probe fail, double-click guard, and UI Bearer redaction", () => {
+  runNoctaliaLua(`
+    -- 1. Service: control-char token fails Step 2 ("token") in test_connection, and stale probe callback is ignored after onConfigChanged()
+    _test_host.config.api_url = "http://127.0.0.1:3876"
+    _test_host.config.api_token = "bad\\ntoken"
+    local deferredCb = nil
+    local origHttp = noctalia.http
+    _test_host.httpHandler = function(req)
+      if req.url:find("/health", 1, true) then
+        return { ok = true, status = 200, body = '{"ok":true}' }
+      end
+      return { ok = true, status = 200, body = "[]" }
+    end
+
+    assert(loadfile(arg[1] .. "/service.luau"))()
+
+    noctalia.state.set("panel_cmd_json", noctalia.json.encode({ sender = "panel", seq = 8001, action = "test_connection" }))
+    local snapCtrl = noctalia.json.decode(_test_host.stateStore.snapshot_json)
+    assert(snapCtrl.diagnostics.probe.steps[2].id == "token" and snapCtrl.diagnostics.probe.steps[2].ok == false, "control-char token must fail probe step 2")
+    assert(snapCtrl.diagnostics.probe.steps[2].detail:find("control characters", 1, true) ~= nil, "step 2 detail must explain control-char rejection")
+
+    -- Defer the next /health call to prove stale probe callback is ignored after onConfigChanged()
+    _test_host.config.api_token = "valid-token-123"
+    noctalia.http = function(req, cb)
+      if req.url:find("/health", 1, true) and deferredCb == nil then
+        deferredCb = cb
+        return true
+      end
+      return origHttp(req, cb)
+    end
+    noctalia.state.set("panel_cmd_json", noctalia.json.encode({ sender = "panel", seq = 8002, action = "test_connection" }))
+    assert(deferredCb ~= nil, "expected probe /health callback to be captured")
+    local snapRunning = noctalia.json.decode(_test_host.stateStore.snapshot_json)
+    assert(snapRunning.diagnostics.probe.running == true, "probe should be running before callback fires")
+
+    -- Config change invalidates probeGeneration and clears state.probe
+    noctalia.http = origHttp
+    onConfigChanged()
+    local snapReset = noctalia.json.decode(_test_host.stateStore.snapshot_json)
+    assert(snapReset.diagnostics.probe == nil, "onConfigChanged must clear prior probe")
+
+    -- Firing the stale callback must NOT resurrect or overwrite state.probe
+    deferredCb({ ok = true, status = 200, body = '{"ok":true}' })
+    local snapAfterStale = noctalia.json.decode(_test_host.stateStore.snapshot_json)
+    assert(snapAfterStale.diagnostics.probe == nil, "stale probe callback must be ignored after onConfigChanged")
+
+    -- 2. Panel: double-clicking Test while probe.running == true is a no-op, and UI redacts Bearer/Basic in untrusted snapshot_json
+    local function collectText(node, out)
+      out = out or {}
+      if type(node) ~= "table" then return out end
+      if type(node.props) == "table" and type(node.props.text) == "string" then
+        table.insert(out, node.props.text)
+      end
+      for _, c in ipairs(node.children or {}) do collectText(c, out) end
+      return out
+    end
+
+    assert(loadfile(arg[1] .. "/panel.luau"))()
+    onOpen(nil)
+    _test_host.stateStore.panel_cmd_json = nil
+    noctalia.state.set("snapshot_json", noctalia.json.encode({
+      connected = false,
+      lastError = "Offline",
+      errorLog = {
+        { id = 1, ts = "2026-12-04 17:30:00", count = 1, source = "auth", method = "GET", endpoint = "/tasks", status = 401, message = "Leaked Bearer raw_jwt_999" },
+      },
+      diagnostics = {
+        apiEndpoint = "http://127.0.0.1:3876",
+        tokenSource = "config",
+        pollIntervalMs = 20000,
+        rateLimitBackoffMs = 0,
+        probe = {
+          running = true,
+          ranAt = "2026-12-04 17:30:00",
+          ok = false,
+          steps = {
+            { id = "auth", label = "Auth /current", ok = false, ms = 5, detail = "Header Basic c2VjcmV0" },
+          },
+        },
+      },
+    }))
+
+    -- Clicking Test while probe is already running must not dispatch a duplicate command
+    onTestConnectionClicked()
+    assert(_test_host.stateStore.panel_cmd_json == nil, "clicking Test while probe is running must be a no-op")
+
+    -- UI must redact Bearer/Basic credentials even from untrusted snapshot_json
+    onToggleErrorLog()
+    local rendered = table.concat(collectText(_test_host.panel.lastTree), " | ")
+    assert(rendered:find("raw_jwt_999", 1, true) == nil, "panel error log must redact Bearer tokens from untrusted snapshots")
+    assert(rendered:find("c2VjcmV0", 1, true) == nil, "panel probe card must redact Basic creds from untrusted snapshots")
+    assert(rendered:find("[REDACTED]", 1, true) ~= nil, "panel must show [REDACTED] marker")
+  `);
+});

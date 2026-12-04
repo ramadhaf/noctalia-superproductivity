@@ -198,6 +198,10 @@ function onClearErrorLogClicked()
 end
 
 function onTestConnectionClicked()
+	local diag = (type(snapshot) == "table" and type(snapshot.diagnostics) == "table") and snapshot.diagnostics or nil
+	if PanelDiagnostics.isProbeRunning(diag) then
+		return
+	end
 	sendCommand({ action = "test_connection" })
 end
 

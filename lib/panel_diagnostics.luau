@@ -267,6 +267,44 @@ function M.buildErrorLogView(snapshot, errorLog, colors, copyBtnText)
 		table.insert(viewChildren, telemetryNode)
 	end
 
+	table.insert(viewChildren, ui.row({
+		key = "diagnostics-testing-strip",
+		gap = 6,
+		paddingH = 8,
+		paddingV = 5,
+		radius = 6,
+		align = "center",
+		justify = "space_between",
+		fill = colors.surfaceCard,
+	}, {
+		ui.label({
+			text = "Testing",
+			fontSize = 11,
+			fontWeight = "bold",
+			color = colors.onSurfaceMuted,
+		}),
+		ui.row({ gap = 4, align = "center" }, {
+			ui.button({
+				key = "diag-test-pill",
+				glyph = "clock",
+				text = "Test Pill",
+				controlSize = "sm",
+				variant = "ghost",
+				tooltip = "Preview Dynamic Island idle reminder pill",
+				onClick = "onTestIdlePillClicked",
+			}),
+			ui.button({
+				key = "diag-test-toast",
+				glyph = "bell",
+				text = "Test Toast",
+				controlSize = "sm",
+				variant = "ghost",
+				tooltip = "Send a sample scheduled task reminder toast",
+				onClick = "onTestDueToastClicked",
+			}),
+		}),
+	}))
+
 	if diag ~= nil and diag.probe ~= nil then
 		local probeNode = M.buildProbeCard(diag.probe, colors)
 		if probeNode ~= nil then

@@ -279,6 +279,14 @@ function onTestConnectionClicked()
 	sendCommand({ action = "test_connection" })
 end
 
+function onTestIdlePillClicked()
+	sendCommand({ action = "test_idle_pill" })
+end
+
+function onTestDueToastClicked()
+	sendCommand({ action = "test_due_toast" })
+end
+
 function onCopyErrorLogClicked()
 	local entries = getErrorLogList()
 	local formatted = ErrorLog.formatForClipboard(entries, {

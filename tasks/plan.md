@@ -1,73 +1,54 @@
-# Implementation Plan: Diagnostics Bundle, Connection Probe & Poll Telemetry
+# Implementation Plan: Dynamic Island Idle Pill & Quick-Add Time Autosuggestions
 
-Source spec: [spec/SPEC-diagnostics-probe.md](../spec/SPEC-diagnostics-probe.md)
+Source specs:
+- `spec/SPEC-dynamic-island-idle-pill.md`
+- `spec/SPEC-quick-add-time-suggestions.md`
 
 ## Overview
-
-Extend the plugin's Error Log debugging workflow with three tightly integrated capabilities backed by a single sanitized `diagnostics` object in `snapshot_json`: (1) an enriched one-click **Copy** diagnostics bundle (`[Diagnostics]` + `[Probe]` + newest-first errors, UTF-8-safe 16 KB cap), (2) a read-only 4-step **Test** connection probe (`API URL` → `API Token` → `GET /health` → `Auth /current`) runnable from both the Error Log view and the disconnected screen, and (3) a compact live poll/mutation telemetry strip inside the Error Log view, while extracting the Error Log/diagnostics UI out of `panel.luau` into `lib/panel_diagnostics.luau`.
+Deliver two cohesive UX upgrades in one ordered plan:
+1. **Dynamic Island Idle Reminder Pill (`[[layer]]`):** Replace the corner notification toast for idle reminders with a native Noctalia v5 `[[layer]]` floating capsule anchored top-center under the bar (`keyboard_focus = "none"`), with one-click **Start** and **Dismiss** buttons.
+2. **Quick-Add Time Autosuggestions & Scheduled Time Alerts:** Add a Google-style live dropdown under the panel's Quick-Add input triggered by `~` (estimate presets) and `@` (upcoming clock times, relative offsets, dates), parse `@HH:MM` / `@+<duration>` into `dueWithTime`, and fire one-shot Noctalia toast alerts when a scheduled task's time arrives.
 
 ## Architecture Decisions
-
-- **No `plugin_api` bump required:** Latency measurement uses Noctalia's `noctalia.nowMs()` (`plugin_api >= 12`), already covered by `plugin_api = 56`, with a nil-safe fallback to `os.time() * 1000`.
-- **Privacy-safe diagnostics contract:** `tokenSource` exposes only `"config" | "file" | "missing"` (no token value, no home-directory path), `apiEndpoint` strips userinfo/path/query/fragment to `scheme://host[:port]` only, and every probe error detail runs through `ErrorLog.redactSecrets`.
-- **Unified Copy button:** All existing **Copy** buttons (`error-log-copy`, `error-strip-copy`, `offline-copy-error`) pass `snapshot.diagnostics` into `ErrorLog.formatForClipboard`, producing one complete support bundle without adding UI clutter.
-- **Serialized read-only probe:** `service.luau` guards `test_connection` with a monotonic `state.probeGeneration` counter (reset on `onConfigChanged` or new probe start) so stale HTTP callbacks cannot overwrite newer probe results.
-- **UI modularization (`lib/panel_diagnostics.luau`):** Extracting the Error Log, telemetry strip, and probe card out of `panel.luau` (783 lines) keeps `panel.luau` concise and mirrors the existing `lib/panel_rows.luau` boundary.
-
-## Dependency Graph
-
-```text
-Task 1: lib/api.luau (resolveTokenWithSource) + lib/error_log.luau (sanitizeEndpoint, [Diagnostics]/[Probe] formatting) + unit tests
-    │
-    ▼
-Task 2: tests/helpers/run-noctalia-lua.mjs (nowMs shim) + service.luau (diagnostics, latencies, test_connection probe) + service tests
-    │
-    ▼
-Checkpoint 1: Diagnostics Capture & 4-Step Probe Verified
-    │
-    ▼
-Task 3: lib/panel_diagnostics.luau (Error Log + telemetry + probe card) + panel.luau (delegation, Test button, diagnostics copy) + panel tests
-    │
-    ▼
-Task 4: Update AGENTS.md, README.md, and mark spec/SPEC-diagnostics-probe.md implemented
-    │
-    ▼
-Checkpoint 2: Feature Complete & Ready for Review
-```
+- **Native `[[layer]]` for Dynamic Island pill (`idle_pill.luau`):** Uses `layer.render(tree)` + `noctalia.layer.show/hide` (`plugin_api >= 36`, we target `56`), `keyboard_focus = "none"` (never steals focus), zero hardcoded hex colors, zero `noctalia.http` calls, and sequenced commands over `layer_cmd_json`.
+- **Single-owner service lifecycle (`service.luau`):** `service.luau` owns both idle-pill visibility (`showIdlePill` / `hideIdlePill`) and scheduled due-time alerts (`evaluateDueTimeAlerts(nowMs)` with 5-minute window + bounded `firedDueAlerts` dedup map).
+- **Pure Quick-Add engine (`lib/quick_add.luau`):** `parse`, `getSuggestions`, and `applySuggestion` are stateless and accept `nowMs` for deterministic testing and O(N) performance.
+- **Uncontrolled `ui.input` sync (`panel.luau`):** Clicking a suggestion replaces the trailing partial token with `token .. " "` (closing the dropdown) and bumps `inputResetRev`.
 
 ## Task List
 
-### Phase 1: Foundation & Service Telemetry/Probe
-- [x] Task 1: Add `resolveTokenWithSource` to `lib/api.luau` and `sanitizeEndpoint` + `[Diagnostics]`/`[Probe]` clipboard formatting to `lib/error_log.luau` (`tasks/todo.md`)
-- [x] Task 2: Add `noctalia.nowMs()` test shim and implement `snapshot.diagnostics`, poll/mutation latency tracking, and 4-step `test_connection` probe in `service.luau` (`tasks/todo.md`)
+### Phase 1: Dynamic Island Idle Pill (`[[layer]]`)
+- [x] Task 1: Add `[[layer]]` manifest entry, test harness layer shims, and `idle_pill.luau` capsule UI
+- [x] Task 2: Wire `layer_cmd_json` and `noctalia.layer.show/hide` idle-pill lifecycle in `service.luau`
 
-### Checkpoint 1: Diagnostics Capture & 4-Step Probe Verified
-- [x] `node --test` passes all existing + new unit, security, and service behavioral tests
-- [x] `noctalia plugins lint .` exits 0 with 0 warnings
+### Checkpoint 1: Dynamic Island Idle Pill
+- [x] `node --test` and `noctalia plugins lint .` pass cleanly
+- [x] Idle pill shows on idle threshold, hides on Dismiss/Start/active/offline/empty
 
-### Phase 2: Panel Diagnostics UI & Docs
-- [x] Task 3: Extract `lib/panel_diagnostics.luau` (Error Log view, poll/mutation telemetry strip, probe result card) and wire **Test** + diagnostics **Copy** in `panel.luau` (`tasks/todo.md`)
-- [x] Task 4: Update `AGENTS.md`, `README.md`, and `spec/SPEC-diagnostics-probe.md` status (`tasks/todo.md`)
+### Phase 2: Quick-Add Autosuggestions & Scheduled Time Alerts
+- [x] Task 3: Add `@HH:MM` / `@+<duration>` parsing, `getSuggestions`, and `applySuggestion` to `lib/quick_add.luau`
+- [x] Task 4: Render Google-style suggestion dropdown and `"bell"` preview pill in `panel.luau`
+- [x] Task 5: Wire `getNowMs()` into `service.luau` Quick-Add and add one-shot `evaluateDueTimeAlerts(nowMs)`
 
-### Checkpoint 2: Feature Complete & Ready for Review
-- [x] All acceptance criteria in `spec/SPEC-diagnostics-probe.md` are satisfied
-- [x] `node --test` and `noctalia plugins lint .` pass with 0 errors and 0 warnings
-- [x] `widget.luau` and `desktop_widget.luau` remain untouched; ready for human review
+### Checkpoint 2: Quick-Add & Scheduled Alerts
+- [x] `node --test` and `noctalia plugins lint .` pass cleanly
+- [x] Dropdown filters live, clicking inserts tokens cleanly, and due-time alerts fire once within the 5-minute window
 
-## Parallelization Opportunities
+### Phase 3: Polish & Docs
+- [x] Task 6: Update `README.md`, `AGENTS.md`, and mark both specs `Status: implemented`
 
-- **Must be sequential:** Task 1 → Task 2 → Task 3 (panel UI and clipboard bundle depend on the `snapshot.diagnostics` schema and `ErrorLog` helpers).
-- **Runs last:** Task 4 (docs & spec sync) after implementation and tests are green.
+### Checkpoint 3: Complete
+- [ ] All acceptance criteria across both specs are satisfied (pending final verifier check)
+- [ ] `node --test` passes 100% and `noctalia plugins lint .` reports 0 errors and 0 warnings
+- [ ] Ready for human review
 
 ## Risks and Mitigations
-
 | Risk | Impact | Mitigation |
 |------|--------|------------|
-| `api_url` contains embedded credentials (`http://user:pass@127.0.0.1:3876/foo?bar=1`) and leaks into `snapshot.diagnostics` or clipboard | High | Implement `ErrorLog.sanitizeEndpoint(rawUrl)` stripping userinfo, path, query, and fragment to `scheme://host[:port]` only, and test explicitly with credentials in URL |
-| Overlapping `test_connection` clicks or `onConfigChanged` cause stale probe callbacks to overwrite fresh probe state | Med | Gate all probe async callbacks on `myProbeGen == state.probeGeneration` and increment `probeGeneration` on every new probe and in `onConfigChanged` |
-| `panel.luau` grows past ~850+ lines if new telemetry + probe UI is bolted inline | Med | Extract Error Log + telemetry + probe UI into `lib/panel_diagnostics.luau`, shrinking `panel.luau` instead of growing it |
-| `snapshot.diagnostics.probe.steps` in untrusted `snapshot_json` has >4 entries or huge strings | Low | Bound step rendering/formatting to at most 8 steps and sanitize every label/detail with `TimeUtil.sanitizeSingleLineText` / `ErrorLog.redactSecrets` |
+| Exact `[[layer]]` manifest keys or `noctalia.layer.show` ID format (`"idle_pill"` vs `"superproductivity/widget:idle_pill"`) | Med | Validate `plugin.toml` immediately with `noctalia plugins lint .` in Task 1 and verify live with `noctalia msg config-reload` |
+| Super Productivity `POST /tasks` schema for `dueWithTime` | Med | Send `dueWithTime` (epoch ms) alongside aligned `dueDay`; document live check in `README.md` |
+| Unbounded `firedDueAlerts` map over multi-day uptime | Low | Prune entries older than 24h whenever the table exceeds 100 entries |
+| Luau CPU budget inside HTTP callbacks | Low | Keep `/tasks` isolated in its own HTTP callback (already fixed) and keep `evaluateDueTimeAlerts` O(N) |
 
 ## Open Questions
-
-- None — ready for human review and approval before starting Task 1.
+- None.

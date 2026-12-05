@@ -20,15 +20,16 @@ Standalone Noctalia v5 Luau plugin (`id = "superproductivity/widget"`, `plugin_a
 > Edits to `.luau` files hot-reload automatically in Noctalia; edits to `plugin.toml` require reloading Noctalia's configuration.
 
 ## Project Map
-- `plugin.toml` — Plugin metadata, `plugin_api = 56`, `[[setting]]` definitions, and `[[service]]`/`[[widget]]`/`[[panel]]`/`[[desktop_widget]]` entries (`480×600` panel + `sticky_note` desktop widget).
-- `service.luau` — Headless `[[service]]` owning polling, token discovery, REST mutations, 429/503 exponential backoff, IPC (`onIpc`), and publishing `snapshot_json` via `noctalia.state`. Watches `panel_cmd_json` and `widget_cmd_json`.
+- `plugin.toml` — Plugin metadata, `plugin_api = 56`, `[[setting]]` definitions, and `[[service]]`/`[[widget]]`/`[[panel]]`/`[[desktop_widget]]`/`[[layer]]` entries (`480×600` panel, `sticky_note` desktop widget, `idle_pill` overlay layer).
+- `service.luau` — Headless `[[service]]` owning polling, token discovery, REST mutations, 429/503 exponential backoff, IPC (`onIpc`), Dynamic Island idle-pill lifecycle (`noctalia.layer.show/hide`), one-shot scheduled due-time toast alerts, and publishing `snapshot_json` via `noctalia.state`. Watches `panel_cmd_json`, `widget_cmd_json`, and `layer_cmd_json`.
 - `widget.luau` — Thin `[[widget]]` bar entry using imperative `barWidget.*` (`setGlyph`/`setText`/`setTooltip`) and `noctalia.togglePanel()`.
 - `desktop_widget.luau` — Passive, read-only `[[desktop_widget]]` wallpaper sticky note (`desktopWidget.render`, dynamic `setWantsSecondTicks`) synced continuously in the background via `snapshot_json`.
-- `panel.luau` — Declarative `[[panel]]` cockpit UI (`panel.render`, `ui.*`): active focus banner, Today/Yesterday & Queued/Done views, Quick-Add + live preview pills, tag filter bar, dense task rows with progress bars, and single-row expandable drawer (subtasks, defer, two-click delete).
+- `idle_pill.luau` — Declarative `[[layer]]` Dynamic Island idle reminder pill (`layer.render`, `keyboard_focus = "none"`, `radius = 24`) anchored top-center under the bar with sanitized/redacted next task readout and clickable Start/Dismiss actions over `layer_cmd_json`.
+- `panel.luau` — Declarative `[[panel]]` cockpit UI (`panel.render`, `ui.*`): active focus banner, Today/Yesterday & Queued/Done views, Quick-Add + live `~`/`@` autosuggestion dropdown + preview pills (including `"bell"` scheduled time pill), tag filter bar, dense task rows with progress bars, and single-row expandable drawer (subtasks, defer, two-click delete).
 - `lib/api.luau` — REST client over `noctalia.http` + `noctalia.json`, token resolution (`$XDG_CONFIG_HOME/superProductivity/local-rest-api-token`), URL & Bearer-token guards, and stop-before-mutate safety.
 - `lib/day_view.luau` — Single-pass Today/Yesterday partitioning, overdue rollover, subtask deduplication (prevents 2x logged time), tag/subtask resolution, and active-first sorting.
 - `lib/error_log.luau` — In-memory 25-entry rolling error log with consecutive duplicate collapsing, O(N) token/Bearer/Basic secret redaction, and UTF-8-safe 16 KB plain-text clipboard formatter.
-- `lib/quick_add.luau` — Quick-Add parser (`#tag`, `~30m`/`30m`/`1.5h`/`1h30m`, `@today`/`@tomorrow`/`@YYYY-MM-DD`) with 24h duration cap and 2048-byte input cap.
+- `lib/quick_add.luau` — Quick-Add parser (`#tag`, `~30m`/`30m`/`1.5h`/`1h30m`, `@today`/`@tomorrow`/`@YYYY-MM-DD`, `@HH:MM`, `@+<duration>` into `dueWithTime`) plus O(N) `getSuggestions()` and `applySuggestion()` helpers with 24h duration cap and 2048-byte input cap.
 - `lib/time_util.luau` — Stateless O(N) string trimming, UTF-8 truncation, control-char/URL/Bearer guards, and noon-anchored local date arithmetic (avoids DST drift).
 - `lib/ui_shared.luau` — Shared UI helpers (`decodeSnapshot` with 512 KB cap, `themeColors`, `isActiveRunning`, `computeLiveDeltaMs`) reused by `panel.luau`, `widget.luau`, and `desktop_widget.luau`.
 - `lib/panel_rows.luau` — Task row and expandable drawer UI builders (progress bars, tag chips, subtasks, defer, two-click delete) used by `panel.luau`.
@@ -42,7 +43,7 @@ Standalone Noctalia v5 Luau plugin (`id = "superproductivity/widget"`, `plugin_a
 - Start every `.luau` file with `--!nonstrict` and keep syntax compatible with both Luau and standard Lua 5.5 (no Luau-only type annotations or syntax that breaks `loadfile` in Lua).
 - Use relative `require()` paths with explicit `.luau` extensions (e.g., `require("./lib/time_util.luau")` or `require("./time_util.luau")`).
 - Structure `lib/*.luau` modules with `local M = {}` ... `return M`.
-- **State & IPC flow:** `service.luau` is the sole owner of HTTP requests and publishes `snapshot_json` to `noctalia.state`. `panel.luau`, `widget.luau`, and `desktop_widget.luau` never call `noctalia.http`; `panel.luau` and `widget.luau` send sequenced commands over `panel_cmd_json` / `widget_cmd_json`, while `desktop_widget.luau` is strictly read-only.
+- **State & IPC flow:** `service.luau` is the sole owner of HTTP requests and publishes `snapshot_json` to `noctalia.state`. `panel.luau`, `widget.luau`, `desktop_widget.luau`, and `idle_pill.luau` never call `noctalia.http`; `panel.luau`, `widget.luau`, and `idle_pill.luau` send sequenced commands over `panel_cmd_json` / `widget_cmd_json` / `layer_cmd_json`, while `desktop_widget.luau` is strictly read-only.
 - **Theming:** Never hardcode hex colors in UI code. Always resolve colors via `noctalia.getColor(role)` with nil-safe fallback chains (see `themeColors()` in `panel.luau`).
 - **Bar widget:** `widget.luau` uses imperative `barWidget.setGlyph`/`setText`/`setTooltip` exclusively — never mix with `barWidget.render()`.
 - **Panel input:** Keep `ui.input` uncontrolled; preserve `quickAddDraft` across day switches and reset the input only via `key` bump (`inputResetRev`) when `snapshot.quickAddSuccessSeq` increments.

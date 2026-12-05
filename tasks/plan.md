@@ -1,54 +1,41 @@
-# Implementation Plan: Dynamic Island Idle Pill & Quick-Add Time Autosuggestions
+# Implementation Plan: Reliability, Idle Pill Visibility & Connector Diagnostics
 
-Source specs:
-- `spec/SPEC-dynamic-island-idle-pill.md`
-- `spec/SPEC-quick-add-time-suggestions.md`
+Source spec: `spec/SPEC-reliability-and-pill-fix.md`
 
 ## Overview
-Deliver two cohesive UX upgrades in one ordered plan:
-1. **Dynamic Island Idle Reminder Pill (`[[layer]]`):** Replace the corner notification toast for idle reminders with a native Noctalia v5 `[[layer]]` floating capsule anchored top-center under the bar (`keyboard_focus = "none"`), with one-click **Start** and **Dismiss** buttons.
-2. **Quick-Add Time Autosuggestions & Scheduled Time Alerts:** Add a Google-style live dropdown under the panel's Quick-Add input triggered by `~` (estimate presets) and `@` (upcoming clock times, relative offsets, dates), parse `@HH:MM` / `@+<duration>` into `dueWithTime`, and fire one-shot Noctalia toast alerts when a scheduled task's time arrives.
+Eliminate Luau CPU budget crashes in `service.luau` / `lib/day_view.luau`, fix Dynamic Island `idle_pill` visual rendering right under the top bar on Hyprland, and upgrade `scripts/debug-connector.mjs` to auto-discover Super Productivity tokens and measure `/tasks` payload sizes.
 
 ## Architecture Decisions
-- **Native `[[layer]]` for Dynamic Island pill (`idle_pill.luau`):** Uses `layer.render(tree)` + `noctalia.layer.show/hide` (`plugin_api >= 36`, we target `56`), `keyboard_focus = "none"` (never steals focus), zero hardcoded hex colors, zero `noctalia.http` calls, and sequenced commands over `layer_cmd_json`.
-- **Single-owner service lifecycle (`service.luau`):** `service.luau` owns both idle-pill visibility (`showIdlePill` / `hideIdlePill`) and scheduled due-time alerts (`evaluateDueTimeAlerts(nowMs)` with 5-minute window + bounded `firedDueAlerts` dedup map).
-- **Pure Quick-Add engine (`lib/quick_add.luau`):** `parse`, `getSuggestions`, and `applySuggestion` are stateless and accept `nowMs` for deterministic testing and O(N) performance.
-- **Uncontrolled `ui.input` sync (`panel.luau`):** Clicking a suggestion replaces the trailing partial token with `token .. " "` (closing the dropdown) and bumps `inputResetRev`.
+- **Evidence-first diagnostics (`scripts/debug-connector.mjs`):** Upgrade token discovery (env → XDG → Flatpak → Noctalia `settings.toml`, never printing raw tokens) and compare `/tasks` vs `/tasks?includeDone=true` byte sizes first so every optimization is measured against live data.
+- **Lean `snapshot_json` (`lib/day_view.luau`):** Strip internal `_order` from all published items after sorting and set `subtasks = {}` on `done` items while preserving `subtaskTotal`/`subtaskDone` and full `queued` subtasks.
+- **Fingerprint skip on unchanged polls (`service.luau`):** Compute a lightweight poll fingerprint (`connected`, `todayDate`, `sortMode`, `lastError`, `#errorLog`, `quickAddSuccessSeq`, active task fields, task/tag counts + sample) and skip `DayView` + `json.encode` when unchanged, while ALWAYS running `evaluateIdleAlert(nowMs, state.cachedTodayView)` and `evaluateDueTimeAlerts(nowMs)`. Always force rebuild (`force = true`) on mutations, `set_sort`, `clear_error_log`, `test_connection`, and `onConfigChanged`.
+- **Proven visible card root (`idle_pill.luau`, `plugin.toml`):** Wrap the pill row inside a `ui.column` card root matching `desktop_widget.luau`'s working visible card structure and tighten `margins = { top = 8 }` so Hyprland places it cleanly right under the top bar.
 
 ## Task List
 
-### Phase 1: Dynamic Island Idle Pill (`[[layer]]`)
-- [x] Task 1: Add `[[layer]]` manifest entry, test harness layer shims, and `idle_pill.luau` capsule UI
-- [x] Task 2: Wire `layer_cmd_json` and `noctalia.layer.show/hide` idle-pill lifecycle in `service.luau`
+### Phase 1: Diagnostics & CPU Budget Fix
+- [x] Task 1: Add multi-path token discovery and `/tasks` size comparison to `scripts/debug-connector.mjs`
+- [x] Task 2: Strip `_order` and done-task `subtasks` in `lib/day_view.luau` with unit tests
+- [x] Task 3: Add fingerprint-based skip for unchanged polls in `service.luau` with behavioral tests
 
-### Checkpoint 1: Dynamic Island Idle Pill
+### Checkpoint 1: Diagnostics & CPU Budget
 - [x] `node --test` and `noctalia plugins lint .` pass cleanly
-- [x] Idle pill shows on idle threshold, hides on Dismiss/Start/active/offline/empty
+- [x] Unchanged polls skip `DayView` + `json.encode` while still firing idle & due-time alerts
 
-### Phase 2: Quick-Add Autosuggestions & Scheduled Time Alerts
-- [x] Task 3: Add `@HH:MM` / `@+<duration>` parsing, `getSuggestions`, and `applySuggestion` to `lib/quick_add.luau`
-- [x] Task 4: Render Google-style suggestion dropdown and `"bell"` preview pill in `panel.luau`
-- [x] Task 5: Wire `getNowMs()` into `service.luau` Quick-Add and add one-shot `evaluateDueTimeAlerts(nowMs)`
+### Phase 2: Dynamic Island Pill Visual Fix & Spec Status
+- [x] Task 4: Switch `idle_pill.luau` to `ui.column` card root, set `margins = { top = 8 }`, update tests & mark spec `Status: implemented`
 
-### Checkpoint 2: Quick-Add & Scheduled Alerts
-- [x] `node --test` and `noctalia plugins lint .` pass cleanly
-- [x] Dropdown filters live, clicking inserts tokens cleanly, and due-time alerts fire once within the 5-minute window
-
-### Phase 3: Polish & Docs
-- [x] Task 6: Update `README.md`, `AGENTS.md`, and mark both specs `Status: implemented`
-
-### Checkpoint 3: Complete
-- [ ] All acceptance criteria across both specs are satisfied (pending final verifier check)
-- [ ] `node --test` passes 100% and `noctalia plugins lint .` reports 0 errors and 0 warnings
-- [ ] Ready for human review
+### Checkpoint 2: Complete & Live Verified
+- [x] `node --test` passes 100% and `noctalia plugins lint .` reports 0 errors and 0 warnings
+- [x] `node scripts/debug-connector.mjs` shows PASS on API + 0 new CPU budget errors after reload
+- [x] `idle_pill` is visually confirmed under the top bar on Hyprland
 
 ## Risks and Mitigations
 | Risk | Impact | Mitigation |
 |------|--------|------------|
-| Exact `[[layer]]` manifest keys or `noctalia.layer.show` ID format (`"idle_pill"` vs `"superproductivity/widget:idle_pill"`) | Med | Validate `plugin.toml` immediately with `noctalia plugins lint .` in Task 1 and verify live with `noctalia msg config-reload` |
-| Super Productivity `POST /tasks` schema for `dueWithTime` | Med | Send `dueWithTime` (epoch ms) alongside aligned `dueDay`; document live check in `README.md` |
-| Unbounded `firedDueAlerts` map over multi-day uptime | Low | Prune entries older than 24h whenever the table exceeds 100 entries |
-| Luau CPU budget inside HTTP callbacks | Low | Keep `/tasks` isolated in its own HTTP callback (already fixed) and keep `evaluateDueTimeAlerts` O(N) |
+| Fingerprint misses a subtle task edit (e.g. title or estimate change on a middle task) | Med | Hash all task IDs + `isDone` + `timeSpent` + `timeEstimate` + `dueDay` + `dueWithTime` in a single fast O(N) pass (or compare raw JSON length/checksum), and always force rebuild on local mutations |
+| `idle_pill` still invisible due to Noctalia `[[layer]]` rendering quirk | Med | Verify visually on live Hyprland right after Task 4; inspect `ui.column` vs `ui.box` if needed |
+| Token in Noctalia `settings.toml` accidentally printed by `debug-connector.mjs` | High | Only output `tokenSource` and `tokenPresent` boolean — never print token value or file contents |
 
 ## Open Questions
 - None.

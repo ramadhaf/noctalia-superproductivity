@@ -1243,7 +1243,7 @@ test("ErrorLog (Task 1): ring buffer cap, consecutive dedup, magic-char/Bearer r
   `);
 });
 
-test("Service & Api (Task 2): records structured redacted errorLog across health/poll/mutations, preserves across recovery, and clears on clear_error_log", () => {
+test("Service & Api (Task 2): records structured redacted errorLog across health/poll/mutations, prunes transient offline health errors on recovery while preserving API errors, and clears on clear_error_log", () => {
   runNoctaliaLua(`
     local secretTok = "super-secret-token-xyz-987"
     _test_host.config.api_url = "http://127.0.0.1:3876"
@@ -1298,24 +1298,50 @@ test("Service & Api (Task 2): records structured redacted errorLog across health
     assert(snap2.errorLog[2].source == "poll:tasks" and snap2.errorLog[2].method == "GET" and snap2.errorLog[2].endpoint == "/tasks?includeDone=true" and snap2.errorLog[2].status == 500)
     assert(snap2.errorLog[2].message:find("[REDACTED]", 1, true) ~= nil, "poll failure entry must contain [REDACTED]")
 
-    -- Recovery poll clears lastError but preserves errorLog
+    -- Recovery poll clears lastError and prunes transient offline health (HTTP 0) errors while preserving real API errors
     phase = "healthy"
     update()
     local snap3 = noctalia.json.decode(_test_host.stateStore.snapshot_json)
     assert(snap3.connected == true and snap3.lastError == "", "healthy poll must clear lastError")
-    assert(#snap3.errorLog == 2, "healthy poll must preserve errorLog history, got " .. tostring(#snap3.errorLog))
+    assert(#snap3.errorLog == 1, "healthy poll must prune transient health HTTP 0 error and preserve poll error, got " .. tostring(#snap3.errorLog))
+    assert(snap3.errorLog[1].source == "poll:tasks" and snap3.errorLog[1].status == 500, "preserved entry must be the poll:tasks HTTP 500 error")
 
     -- Mutation failure appends entry with source = quick_add
     noctalia.state.set("panel_cmd_json", noctalia.json.encode({ sender = "panel", seq = 5001, action = "quick_add", text = "Test task" }))
     local snap4 = noctalia.json.decode(_test_host.stateStore.snapshot_json)
-    assert(#snap4.errorLog == 3, "mutation failure must append to errorLog, got " .. tostring(#snap4.errorLog))
-    assert(snap4.errorLog[3].source == "quick_add" and snap4.errorLog[3].method == "POST" and snap4.errorLog[3].endpoint == "/tasks" and snap4.errorLog[3].status == 400)
+    assert(#snap4.errorLog == 2, "mutation failure must append to errorLog, got " .. tostring(#snap4.errorLog))
+    assert(snap4.errorLog[2].source == "quick_add" and snap4.errorLog[2].method == "POST" and snap4.errorLog[2].endpoint == "/tasks" and snap4.errorLog[2].status == 400)
 
     -- clear_error_log command clears both errorLog and lastError
     noctalia.state.set("panel_cmd_json", noctalia.json.encode({ sender = "panel", seq = 5002, action = "clear_error_log" }))
     local snap5 = noctalia.json.decode(_test_host.stateStore.snapshot_json)
     assert(type(snap5.errorLog) == "table" and #snap5.errorLog == 0, "clear_error_log must empty errorLog")
     assert(snap5.lastError == "", "clear_error_log must clear lastError")
+  `);
+});
+
+test("ErrorLog.pruneTransientHealthErrors: removes only health HTTP 0 entries and preserves other errors", () => {
+  runNoctaliaLua(`
+    local ErrorLog = require("./lib/error_log.luau")
+
+    -- Nil/empty inputs are safe no-ops
+    assert(ErrorLog.pruneTransientHealthErrors(nil) == 0, "nil input should return 0")
+    local empty = {}
+    assert(ErrorLog.pruneTransientHealthErrors(empty) == 0, "empty table should return 0")
+
+    local entries = {}
+    ErrorLog.push(entries, { source = "health", method = "GET", endpoint = "/health", status = 0, message = "Super Productivity unreachable" })
+    ErrorLog.push(entries, { source = "health", method = "GET", endpoint = "/health", status = 503, message = "HTTP 503: Service Unavailable" })
+    ErrorLog.push(entries, { source = "poll:tasks", method = "GET", endpoint = "/tasks?includeDone=true", status = 500, message = "HTTP 500" })
+    ErrorLog.push(entries, { source = "quick_add", method = "", endpoint = "", status = 0, message = "Invalid task input" })
+    ErrorLog.push(entries, { source = "health", method = "GET", endpoint = "/health", status = 0, message = "Super Productivity is offline" })
+
+    local removed = ErrorLog.pruneTransientHealthErrors(entries)
+    assert(removed == 2, "expected 2 transient health HTTP 0 entries removed, got " .. tostring(removed))
+    assert(#entries == 3, "expected 3 remaining entries, got " .. tostring(#entries))
+    assert(entries[1].source == "health" and entries[1].status == 503, "health HTTP 503 must be preserved")
+    assert(entries[2].source == "poll:tasks" and entries[2].status == 500, "poll:tasks HTTP 500 must be preserved")
+    assert(entries[3].source == "quick_add" and entries[3].status == 0, "quick_add HTTP 0 must be preserved")
   `);
 });
 
@@ -1781,5 +1807,402 @@ test("Code Review & Security Audit Fixes: stale probe guard, control-char token 
     assert(rendered:find("raw_jwt_999", 1, true) == nil, "panel error log must redact Bearer tokens from untrusted snapshots")
     assert(rendered:find("c2VjcmV0", 1, true) == nil, "panel probe card must redact Basic creds from untrusted snapshots")
     assert(rendered:find("[REDACTED]", 1, true) ~= nil, "panel must show [REDACTED] marker")
+  `);
+});
+
+test("Task Sort (Task 1 — DayView): normalizes sort modes and sorts queued tasks deterministically with active pinned first", () => {
+  runNoctaliaLua(`
+    local DayView = require("./lib/day_view.luau")
+
+    assert(DayView.normalizeSortMode(nil) == "default", "nil sortMode must normalize to default")
+    assert(DayView.normalizeSortMode("unknown") == "default", "unknown sortMode must normalize to default")
+    assert(DayView.normalizeSortMode("overdue") == "overdue", "overdue must be accepted")
+    assert(DayView.normalizeSortMode("shortest") == "shortest", "shortest must be accepted")
+    assert(DayView.normalizeSortMode("longest") == "longest", "longest must be accepted")
+    assert(DayView.normalizeSortMode("alpha") == "alpha", "alpha must be accepted")
+
+    local tasks = {
+      { id = "t1", title = "Zebra unestimated", dueDay = "2026-12-05", timeEstimate = 0 },
+      { id = "t2", title = "beta long", dueDay = "2026-12-05", timeEstimate = 3600000 },
+      { id = "t3", title = "Alpha overdue", dueDay = "2026-12-03", timeEstimate = 1800000 },
+      { id = "t4", title = "gamma short", dueDay = "2026-12-05", timeEstimate = 600000 },
+      { id = "t5", title = "Active task", dueDay = "2026-12-05", timeEstimate = 7200000 },
+    }
+
+    local function idsOf(view)
+      local out = {}
+      for _, item in ipairs(view.queued) do
+        table.insert(out, item.id)
+      end
+      return table.concat(out, ",")
+    end
+
+    local defToday = DayView.buildTodayAndYesterday(tasks, "t5", 1000, "2026-12-05", {}, "default")
+    assert(idsOf(defToday) == "t5,t1,t2,t3,t4", "default sort failed: " .. idsOf(defToday))
+
+    local overdueToday = DayView.buildTodayAndYesterday(tasks, "t5", 1000, "2026-12-05", {}, "overdue")
+    assert(idsOf(overdueToday) == "t5,t3,t1,t2,t4", "overdue sort failed: " .. idsOf(overdueToday))
+
+    local shortestToday = DayView.buildTodayAndYesterday(tasks, "t5", 1000, "2026-12-05", {}, "shortest")
+    assert(idsOf(shortestToday) == "t5,t4,t3,t2,t1", "shortest sort failed: " .. idsOf(shortestToday))
+
+    local longestToday = DayView.buildTodayAndYesterday(tasks, "t5", 1000, "2026-12-05", {}, "longest")
+    assert(idsOf(longestToday) == "t5,t2,t3,t4,t1", "longest sort failed: " .. idsOf(longestToday))
+
+    local alphaToday = DayView.buildTodayAndYesterday(tasks, "t5", 1000, "2026-12-05", {}, "alpha")
+    assert(idsOf(alphaToday) == "t5,t3,t2,t4,t1", "alpha sort failed: " .. idsOf(alphaToday))
+
+    -- Backward compatibility when sortMode is omitted
+    local legacySnap = DayView.buildDaySnapshot(tasks, "t5", 1000, "today", "2026-12-05", {})
+    assert(idsOf(legacySnap) == "t5,t1,t2,t3,t4", "legacy buildDaySnapshot without sortMode must match default")
+  `);
+});
+
+test("Task Sort (Task 2 — Service, Panel & Sticky Note): persists sortMode, cycles via panel, and orders sticky note identically", () => {
+  runNoctaliaLua(`
+    _test_host.config.api_url = "http://127.0.0.1:3876"
+    _test_host.config.api_token = "tok-sort"
+    local todayStr = os.date("%Y-%m-%d")
+    local tasksJson = noctalia.json.encode({
+      { id = "t1", title = "Zeta task", dueDay = todayStr, timeEstimate = 3600000 },
+      { id = "t2", title = "Alpha task", dueDay = todayStr, timeEstimate = 600000 },
+      { id = "t3", title = "Old overdue", dueDay = "2020-01-01", timeEstimate = 1800000 },
+    })
+    _test_host.httpHandler = function(req)
+      if req.url:find("/health", 1, true) then
+        return { ok = true, status = 200, body = '{"ok":true}' }
+      elseif req.url:find("/task-control/current", 1, true) then
+        return { ok = true, status = 200, body = "null" }
+      elseif req.url:find("/tasks", 1, true) then
+        return { ok = true, status = 200, body = tasksJson }
+      elseif req.url:find("/tags", 1, true) then
+        return { ok = true, status = 200, body = "[]" }
+      end
+      return { ok = true, status = 200, body = "{}" }
+    end
+
+    -- Pre-seed persisted sort mode before service startup
+    _test_host.stateStore.task_sort_mode = "shortest"
+    assert(loadfile(arg[1] .. "/service.luau"))()
+
+    local snap1 = noctalia.json.decode(_test_host.stateStore.snapshot_json)
+    assert(snap1.sortMode == "shortest", "service must restore persisted task_sort_mode: " .. tostring(snap1.sortMode))
+    assert(snap1.today.queued[1].id == "t2" and snap1.today.queued[2].id == "t3" and snap1.today.queued[3].id == "t1", "service must publish shortest-sorted queued tasks")
+
+    -- Load desktop_widget.luau and verify it renders in the exact same sorted order
+    assert(loadfile(arg[1] .. "/desktop_widget.luau"))()
+    local function collectRowKeys(node, out)
+      out = out or {}
+      if type(node) ~= "table" then return out end
+      if type(node.props) == "table" and type(node.props.key) == "string" and node.props.key:sub(1, 4) == "row-" then
+        table.insert(out, node.props.key)
+      end
+      for _, c in ipairs(node.children or {}) do collectRowKeys(c, out) end
+      return out
+    end
+    local stickyOrder1 = table.concat(collectRowKeys(_test_host.desktopWidget.lastTree), ",")
+    assert(stickyOrder1 == "row-t2,row-t3,row-t1", "sticky note must render sorted order: " .. stickyOrder1)
+
+    -- Dispatch set_sort = "alpha" via panel_cmd_json and verify persistence + sticky note live update
+    noctalia.state.set("panel_cmd_json", noctalia.json.encode({ sender = "panel", seq = 9001, action = "set_sort", mode = "alpha" }))
+    assert(_test_host.stateStore.task_sort_mode == "alpha", "service must persist task_sort_mode")
+    local snap2 = noctalia.json.decode(_test_host.stateStore.snapshot_json)
+    assert(snap2.sortMode == "alpha", "snapshot must reflect alpha sortMode")
+    assert(snap2.today.queued[1].id == "t2" and snap2.today.queued[2].id == "t3" and snap2.today.queued[3].id == "t1", "alpha sort order: Alpha, Old, Zeta")
+    local stickyOrder2 = table.concat(collectRowKeys(_test_host.desktopWidget.lastTree), ",")
+    assert(stickyOrder2 == "row-t2,row-t3,row-t1", "sticky note must update to alpha order")
+
+    -- Dispatch set_sort = "overdue"
+    noctalia.state.set("panel_cmd_json", noctalia.json.encode({ sender = "panel", seq = 9002, action = "set_sort", mode = "overdue" }))
+    local stickyOrder3 = table.concat(collectRowKeys(_test_host.desktopWidget.lastTree), ",")
+    assert(stickyOrder3 == "row-t3,row-t1,row-t2", "sticky note must update to overdue-first order: " .. stickyOrder3)
+
+    -- Invalid sort mode falls back to "default"
+    noctalia.state.set("panel_cmd_json", noctalia.json.encode({ sender = "panel", seq = 9003, action = "set_sort", mode = "bogus" }))
+    assert(_test_host.stateStore.task_sort_mode == "default", "invalid sort mode must normalize to default")
+
+    -- Load panel.luau and verify sort-mode-toggle button + cycling
+    local function findNodes(node, pred, out)
+      out = out or {}
+      if type(node) ~= "table" then return out end
+      if pred(node) then table.insert(out, node) end
+      for _, c in ipairs(node.children or {}) do findNodes(c, pred, out) end
+      return out
+    end
+    assert(loadfile(arg[1] .. "/panel.luau"))()
+    onOpen(nil)
+    local sortBtn = findNodes(_test_host.panel.lastTree, function(n) return n.kind == "button" and n.props.key == "sort-mode-toggle" end)[1]
+    assert(sortBtn ~= nil and sortBtn.props.text == "Default", "panel must show sort-mode-toggle button with 'Default'")
+
+    onCycleSortMode()
+    local sentCmd = noctalia.json.decode(_test_host.stateStore.panel_cmd_json)
+    assert(sentCmd.action == "set_sort" and sentCmd.mode == "overdue", "cycling from default must send overdue, got: " .. tostring(sentCmd.mode))
+
+    local sortBtnAfter = findNodes(_test_host.panel.lastTree, function(n) return n.kind == "button" and n.props.key == "sort-mode-toggle" end)[1]
+    assert(sortBtnAfter ~= nil and sortBtnAfter.props.text == "Overdue", "panel sort button must update to 'Overdue'")
+    onClose()
+  `);
+});
+
+test("Workday Alerts (Task 3 — Widget): shows quiet over-estimate bar text and glyph without firing pop-ups", () => {
+  runNoctaliaLua(`
+    assert(loadfile(arg[1] .. "/widget.luau"))()
+
+    -- Within estimate: unchanged player-play glyph and standard text
+    local nowMs = os.time() * 1000
+    noctalia.state.set("snapshot_json", noctalia.json.encode({
+      connected = true,
+      polledAtMs = nowMs,
+      activeTask = { id = "t1", title = "Ship v1", elapsedMs = 1500000, timeEstimate = 1800000 },
+      today = { queuedCount = 2, loggedTotalMs = 1500000 },
+    }))
+    assert(_test_host.bar.glyph == "player-play", "within-estimate task must keep player-play glyph, got: " .. tostring(_test_host.bar.glyph))
+    assert(_test_host.bar.text:find("(+", 1, true) == nil, "within-estimate task must not show over-estimate suffix: " .. tostring(_test_host.bar.text))
+
+    -- Over estimate by 5 minutes (2100s elapsed vs 1800s estimate): switches glyph & appends (+5m)
+    noctalia.state.set("snapshot_json", noctalia.json.encode({
+      connected = true,
+      polledAtMs = nowMs,
+      activeTask = { id = "t1", title = "Ship v1", elapsedMs = 2100000, timeEstimate = 1800000 },
+      today = { queuedCount = 2, loggedTotalMs = 2100000 },
+    }))
+    assert(_test_host.bar.glyph == "alert-triangle", "over-estimate task must switch glyph to alert-triangle, got: " .. tostring(_test_host.bar.glyph))
+    assert(_test_host.bar.text:find("(+5m)", 1, true) ~= nil, "over-estimate bar text must append (+5m), got: " .. tostring(_test_host.bar.text))
+    assert(_test_host.bar.tooltip:find("Over estimate: +5m", 1, true) ~= nil, "over-estimate tooltip must show Over estimate: +5m, got: " .. tostring(_test_host.bar.tooltip))
+    assert(#_test_host.toggledPanels == 0, "over-estimate must never toggle panels")
+  `);
+});
+
+test("Workday Alerts (Task 4 — Service): controls Dynamic Island idle_pill layer via noctalia.layer.show/hide, handles layer_cmd_json dismiss/start, and never calls noctalia.notify for idle", () => {
+  runNoctaliaLua(`
+    local todayStr = os.date("%Y-%m-%d")
+    local baseMs = 1700000000000
+    _test_host.nowMs = baseMs
+    _test_host.config.api_url = "http://127.0.0.1:3876"
+    _test_host.config.api_token = "tok-idle"
+    _test_host.config.idle_alert_min = 15
+    _test_host.config.idle_alert_repeat_min = 30
+
+    local healthy = true
+    local currentBody = "null"
+    local startedTaskIds = {}
+    local tasksBody = noctalia.json.encode({
+      { id = "t1", title = "Write spec\\nline2", dueDay = todayStr, timeEstimate = 1800000 },
+      { id = "t2", title = "Review PR", dueDay = todayStr, timeEstimate = 900000 },
+    })
+
+    _test_host.httpHandler = function(req)
+      if req.url:find("/health", 1, true) then
+        if not healthy then
+          return { ok = false, status = 0, body = "" }
+        end
+        return { ok = true, status = 200, body = '{"ok":true}' }
+      elseif req.method == "POST" and req.url:find("/task-control/current", 1, true) then
+        local body = noctalia.json.decode(req.body or "{}")
+        table.insert(startedTaskIds, body.taskId)
+        return { ok = true, status = 200, body = '{"ok":true}' }
+      elseif req.url:find("/task-control/current", 1, true) then
+        return { ok = true, status = 200, body = currentBody }
+      elseif req.url:find("/tasks", 1, true) then
+        return { ok = true, status = 200, body = tasksBody }
+      elseif req.url:find("/tags", 1, true) then
+        return { ok = true, status = 200, body = "[]" }
+      end
+      return { ok = true, status = 200, body = "{}" }
+    end
+
+    assert(loadfile(arg[1] .. "/service.luau"))()
+    assert(#_test_host.layerCalls.shown == 0, "must not show idle_pill immediately on startup")
+    assert(#_test_host.notifyCalls == 0, "must never call noctalia.notify for idle alerts")
+
+    -- 14 minutes idle: still below 15m threshold
+    _test_host.nowMs = baseMs + 14 * 60000
+    update()
+    assert(#_test_host.layerCalls.shown == 0, "must not show idle_pill before 15m idle threshold")
+
+    -- 15 minutes idle: shows idle_pill layer once (and zero notify calls)
+    _test_host.nowMs = baseMs + 15 * 60000
+    update()
+    assert(#_test_host.layerCalls.shown == 1, "must show idle_pill at 15m, got: " .. tostring(#_test_host.layerCalls.shown))
+    assert(_test_host.layerCalls.shown[1] == "idle_pill", "expected layer id 'idle_pill', got: " .. tostring(_test_host.layerCalls.shown[1]))
+    assert(#_test_host.notifyCalls == 0, "must never call noctalia.notify for idle alerts")
+
+    -- Dismiss via layer_cmd_json hides pill immediately and preserves cooldown
+    noctalia.state.set("layer_cmd_json", noctalia.json.encode({ sender = "layer", seq = 1, action = "dismiss_idle_pill" }))
+    assert(#_test_host.layerCalls.hidden == 1 and _test_host.layerCalls.hidden[1] == "idle_pill", "dismiss_idle_pill must hide idle_pill")
+
+    -- 10 minutes later (within 30m repeat cooldown): must NOT re-show
+    _test_host.nowMs = baseMs + 25 * 60000
+    update()
+    assert(#_test_host.layerCalls.shown == 1, "must respect 30m repeat cooldown after dismiss")
+
+    -- 30 minutes after first alert: shows second time
+    _test_host.nowMs = baseMs + 45 * 60000
+    update()
+    assert(#_test_host.layerCalls.shown == 2, "must repeat after 30m cooldown")
+
+    -- Starting a task via layer_cmd_json invokes Api.startTask AND hides pill immediately
+    noctalia.state.set("layer_cmd_json", noctalia.json.encode({ sender = "layer", seq = 2, action = "start", taskId = "t1" }))
+    assert(#startedTaskIds == 1 and startedTaskIds[1] == "t1", "layer_cmd_json start must call Api.startTask for t1")
+    assert(#_test_host.layerCalls.hidden == 2 and _test_host.layerCalls.hidden[2] == "idle_pill", "starting task must hide idle_pill immediately")
+
+    -- Show again after active task stops + 15m idle
+    currentBody = noctalia.json.encode({ id = "t1", title = "Write spec", timeSpent = 0, timeEstimate = 1800000 })
+    _test_host.nowMs = baseMs + 60 * 60000
+    update()
+    _test_host.nowMs = baseMs + 120 * 60000
+    update()
+    assert(#_test_host.layerCalls.shown == 2, "must never show idle_pill while a task is active")
+
+    -- Task stops -> idle timer restarts from scratch
+    currentBody = "null"
+    _test_host.nowMs = baseMs + 121 * 60000
+    update()
+    _test_host.nowMs = baseMs + 135 * 60000
+    update()
+    assert(#_test_host.layerCalls.shown == 2, "must wait full 15m again after stopping active task")
+
+    _test_host.nowMs = baseMs + 136 * 60000
+    update()
+    assert(#_test_host.layerCalls.shown == 3, "must show idle_pill again 15m after stopping active task")
+
+    -- Going offline hides visible pill
+    healthy = false
+    _test_host.nowMs = baseMs + 137 * 60000
+    update()
+    assert(#_test_host.layerCalls.hidden == 3, "going offline must hide visible idle_pill")
+
+    -- Back online, show pill, then onConfigChanged with idle_alert_min = 0 hides pill & disables alerts
+    healthy = true
+    _test_host.nowMs = baseMs + 140 * 60000
+    update()
+    _test_host.nowMs = baseMs + 155 * 60000
+    update()
+    assert(#_test_host.layerCalls.shown == 4, "must show idle_pill after reconnecting and waiting 15m")
+
+    _test_host.config.idle_alert_min = 0
+    onConfigChanged()
+    assert(#_test_host.layerCalls.hidden == 4, "onConfigChanged must hide visible idle_pill")
+    _test_host.nowMs = baseMs + 200 * 60000
+    update()
+    assert(#_test_host.layerCalls.shown == 4, "idle_alert_min = 0 must disable idle pill")
+
+    -- Empty Today queue never shows idle pill
+    _test_host.config.idle_alert_min = 5
+    tasksBody = "[]"
+    onConfigChanged()
+    _test_host.nowMs = baseMs + 220 * 60000
+    update()
+    assert(#_test_host.layerCalls.shown == 4, "empty Today queue must not show idle_pill")
+    assert(#_test_host.notifyCalls == 0, "idle reminders must never call noctalia.notify")
+  `);
+});
+
+test("Quick-Add Time (Task 5 — Service): passes nowMs to QuickAdd.parse for dueWithTime and fires one-shot due-time reminder toasts with redaction", () => {
+  runNoctaliaLua(`
+    local baseMs = 1700000000000
+    local dueAtMs = baseMs + 60000
+    local staleDueMs = baseMs - 6 * 60000
+    _test_host.nowMs = baseMs
+    _test_host.config.api_url = "http://127.0.0.1:3876"
+    _test_host.config.api_token = "tok-due-secret"
+    _test_host.config.idle_alert_min = 0
+
+    local healthy = true
+    local createdPayloads = {}
+    local currentTasks = {
+      { id = "t-due", title = "Deploy\\nBearer super-secret-999", isDone = false, dueWithTime = dueAtMs },
+      { id = "t-done", title = "Completed task", isDone = true, dueWithTime = dueAtMs },
+      { id = "t-stale", title = "Old overdue task", isDone = false, dueWithTime = staleDueMs },
+    }
+
+    _test_host.httpHandler = function(req)
+      if req.url:find("/health", 1, true) then
+        if not healthy then return { ok = false, status = 0, body = "" } end
+        return { ok = true, status = 200, body = '{"ok":true}' }
+      elseif req.method == "POST" and req.url:find("/tasks", 1, true) then
+        table.insert(createdPayloads, noctalia.json.decode(req.body or "{}"))
+        return { ok = true, status = 200, body = '{"id":"new-1"}' }
+      elseif req.url:find("/tasks", 1, true) then
+        return { ok = true, status = 200, body = noctalia.json.encode(currentTasks) }
+      elseif req.url:find("/task-control/current", 1, true) then
+        return { ok = true, status = 200, body = "null" }
+      elseif req.url:find("/tags", 1, true) then
+        return { ok = true, status = 200, body = "[]" }
+      end
+      return { ok = true, status = 200, body = "{}" }
+    end
+
+    assert(loadfile(arg[1] .. "/service.luau"))()
+    -- At baseMs: t-due is 1m in the future, t-stale is 6m past (>5m window), t-done is done -> 0 notifications
+    assert(#_test_host.notifyCalls == 0, "must not fire before dueWithTime or for stale/done tasks, got: " .. tostring(#_test_host.notifyCalls))
+
+    -- Quick-add with relative @+30m passes getNowMs() and sends dueWithTime in POST /tasks
+    noctalia.state.set("panel_cmd_json", noctalia.json.encode({
+      sender = "panel",
+      seq = 10,
+      action = "quick_add",
+      text = "Call dentist @+30m",
+    }))
+    assert(#createdPayloads == 1, "expected 1 POST /tasks payload")
+    assert(createdPayloads[1].title == "Call dentist", "expected clean title, got: " .. tostring(createdPayloads[1].title))
+    local expectedDue = math.floor(((baseMs + 30 * 60000) + 30000) / 60000) * 60000
+    assert(createdPayloads[1].dueWithTime == expectedDue, "expected dueWithTime=" .. tostring(expectedDue) .. ", got: " .. tostring(createdPayloads[1].dueWithTime))
+
+    -- Advance nowMs to dueAtMs: fires one-shot reminder for t-due only, sanitized & secret-redacted
+    _test_host.nowMs = dueAtMs
+    update()
+    assert(#_test_host.notifyCalls == 1, "expected exactly 1 due-time reminder, got: " .. tostring(#_test_host.notifyCalls))
+    assert(_test_host.notifyCalls[1].title == "Task reminder", "unexpected title: " .. tostring(_test_host.notifyCalls[1].title))
+    local body = tostring(_test_host.notifyCalls[1].body or "")
+    local expectedHHMM = os.date("%H:%M", math.floor(dueAtMs / 1000))
+    assert(body:find("Deploy Bearer [REDACTED]", 1, true) ~= nil, "body must sanitize and redact Bearer token: " .. body)
+    assert(body:find("super-secret-999", 1, true) == nil, "raw secret must not leak: " .. body)
+    assert(body:find("(scheduled " .. expectedHHMM .. ")", 1, true) ~= nil, "body must include scheduled HH:MM: " .. body)
+
+    -- Subsequent poll 1 minute later must NOT re-fire t-due
+    _test_host.nowMs = dueAtMs + 60000
+    update()
+    assert(#_test_host.notifyCalls == 1, "due-time reminder must be one-shot")
+
+    -- Offline state must not fire newly due tasks
+    local offlineDueMs = dueAtMs + 120000
+    table.insert(currentTasks, { id = "t-offline", title = "Offline task", isDone = false, dueWithTime = offlineDueMs })
+    healthy = false
+    _test_host.nowMs = offlineDueMs
+    update()
+    assert(#_test_host.notifyCalls == 1, "must not fire due-time reminders while offline")
+  `);
+});
+
+test("Regression (Service CPU Budget): pollAll finishes /tasks in its own callback before fetching /current and /tags to publish snapshot", () => {
+  runNoctaliaLua(`
+    _test_host.config.api_url = "http://127.0.0.1:3876"
+    _test_host.config.api_token = "tok-budget"
+    local order = {}
+    _test_host.httpHandler = function(req)
+      if req.url:find("/health", 1, true) then
+        table.insert(order, "health")
+        return { ok = true, status = 200, body = '{"ok":true}' }
+      elseif req.url:find("/tasks", 1, true) then
+        table.insert(order, "tasks")
+        return { ok = true, status = 200, body = "[]" }
+      elseif req.url:find("/task-control/current", 1, true) then
+        table.insert(order, "current")
+        return { ok = true, status = 200, body = "null" }
+      elseif req.url:find("/tags", 1, true) then
+        table.insert(order, "tags")
+        return { ok = true, status = 200, body = "[]" }
+      end
+      return { ok = true, status = 200, body = "{}" }
+    end
+
+    assert(loadfile(arg[1] .. "/service.luau"))()
+    -- /tasks must be requested and completed BEFORE /current and /tags so publishSnapshot
+    -- runs in a fresh tiny callback budget instead of the heavy /tasks json.decode callback
+    assert(order[1] == "health", "step 1 must be health, got: " .. tostring(order[1]))
+    assert(order[2] == "tasks", "step 2 must be tasks, got: " .. tostring(order[2]))
+    assert(order[3] == "current" or order[3] == "tags", "step 3 must be current or tags, got: " .. tostring(order[3]))
+    assert(order[4] == "current" or order[4] == "tags", "step 4 must be current or tags, got: " .. tostring(order[4]))
   `);
 });

@@ -16,6 +16,10 @@ local OFFLINE_BACKOFF_MS = 20000
 local RATE_LIMIT_BASE_MS = 5000
 local RATE_LIMIT_MAX_MS = 60000
 local MAX_CMD_BYTES = 16384 -- 16 KB cap on state command payloads before json.decode
+local IDLE_PILL_LAYER_ID = "idle_pill"
+local DUE_ALERT_WINDOW_MS = 300000 -- 5-minute trigger window
+local DUE_ALERT_PRUNE_AGE_MS = 86400000 -- 24 hours
+local DUE_ALERT_PRUNE_THRESHOLD = 100
 
 local state = {
 	connected = false,
@@ -38,6 +42,12 @@ local state = {
 	probeGeneration = 0,
 	probe = nil,
 	quickAddSuccessSeq = 0,
+	sortMode = DayView.normalizeSortMode(noctalia.state.get("task_sort_mode")),
+	idleSinceMs = nil,
+	lastIdleAlertMs = nil,
+	idlePillVisible = false,
+	firedDueAlerts = {},
+	firedDueAlertsCount = 0,
 	lastCmdBySender = {},
 }
 
@@ -104,6 +114,113 @@ local function applyRateLimitIfNeeded(err)
 	end
 end
 
+local function getIdleAlertConfig()
+	local rawDelay = noctalia.getConfig("idle_alert_min")
+	local delayMin = (rawDelay ~= nil) and tonumber(rawDelay) or 15
+	if not delayMin then
+		delayMin = 15
+	end
+	local rawRepeat = noctalia.getConfig("idle_alert_repeat_min")
+	local repeatMin = (rawRepeat ~= nil) and tonumber(rawRepeat) or 30
+	if not repeatMin then
+		repeatMin = 30
+	end
+	return math.max(0, math.floor(delayMin)), math.max(0, math.floor(repeatMin))
+end
+
+local function showIdlePill()
+	if type(noctalia.layer) ~= "table" or type(noctalia.layer.show) ~= "function" then
+		return
+	end
+	local ok = pcall(noctalia.layer.show, IDLE_PILL_LAYER_ID)
+	if ok then
+		state.idlePillVisible = true
+	end
+end
+
+local function hideIdlePill()
+	if not state.idlePillVisible then
+		return
+	end
+	state.idlePillVisible = false
+	if type(noctalia.layer) == "table" and type(noctalia.layer.hide) == "function" then
+		pcall(noctalia.layer.hide, IDLE_PILL_LAYER_ID)
+	end
+end
+
+local function evaluateIdleAlert(nowMs, todayView)
+	local queuedCount = (type(todayView) == "table" and tonumber(todayView.queuedCount)) or 0
+	if not state.connected or state.activeTask ~= nil or queuedCount <= 0 then
+		state.idleSinceMs = nil
+		state.lastIdleAlertMs = nil
+		hideIdlePill()
+		return
+	end
+	if state.idleSinceMs == nil then
+		state.idleSinceMs = nowMs
+	end
+	local delayMin, repeatMin = getIdleAlertConfig()
+	if delayMin <= 0 then
+		hideIdlePill()
+		return
+	end
+	if (nowMs - state.idleSinceMs) < (delayMin * 60000) then
+		return
+	end
+	local shouldFire = (state.lastIdleAlertMs == nil)
+		or (repeatMin > 0 and (nowMs - state.lastIdleAlertMs) >= (repeatMin * 60000))
+	if not shouldFire then
+		return
+	end
+	state.lastIdleAlertMs = nowMs
+	showIdlePill()
+end
+
+local function pruneFiredDueAlerts(nowMs)
+	if state.firedDueAlertsCount <= DUE_ALERT_PRUNE_THRESHOLD then
+		return
+	end
+	local cutoff = nowMs - DUE_ALERT_PRUNE_AGE_MS
+	local remaining = 0
+	for key, firedAtMs in pairs(state.firedDueAlerts) do
+		if type(firedAtMs) ~= "number" or firedAtMs < cutoff then
+			state.firedDueAlerts[key] = nil
+		else
+			remaining = remaining + 1
+		end
+	end
+	state.firedDueAlertsCount = remaining
+end
+
+local function evaluateDueTimeAlerts(nowMs)
+	if not state.connected or type(noctalia.notify) ~= "function" then
+		return
+	end
+	pruneFiredDueAlerts(nowMs)
+	for _, task in ipairs(state.tasks or {}) do
+		if type(task) == "table" and task.id ~= nil and task.isDone ~= true then
+			local dueMs = tonumber(task.dueWithTime)
+			if dueMs and dueMs > 0 and dueMs <= nowMs and (nowMs - dueMs) <= DUE_ALERT_WINDOW_MS then
+				local alertKey = tostring(task.id) .. ":" .. tostring(dueMs)
+				if not state.firedDueAlerts[alertKey] then
+					state.firedDueAlerts[alertKey] = nowMs
+					state.firedDueAlertsCount = state.firedDueAlertsCount + 1
+					local cleanTitle = ErrorLog.redactSecrets(
+						TimeUtil.sanitizeSingleLineText(task.title, 80),
+						state.token,
+						80
+					)
+					if cleanTitle == "" then
+						cleanTitle = "Scheduled task"
+					end
+					local scheduledStr = os.date("%H:%M", math.floor(dueMs / 1000))
+					pcall(noctalia.notify, "Task reminder", cleanTitle .. " (scheduled " .. scheduledStr .. ")")
+				end
+			end
+		end
+	end
+end
+
 local function publishSnapshot()
 	local nowMs = getNowMs()
 	local activeId = nil
@@ -121,7 +238,9 @@ local function publishSnapshot()
 	end
 	local todayStr = TimeUtil.getTodayDateString()
 
-	local todayView, yesterdayView = DayView.buildTodayAndYesterday(state.tasks, activeId, activeElapsed, todayStr, state.tags)
+	local todayView, yesterdayView = DayView.buildTodayAndYesterday(state.tasks, activeId, activeElapsed, todayStr, state.tags, state.sortMode)
+	evaluateIdleAlert(nowMs, todayView)
+	evaluateDueTimeAlerts(nowMs)
 
 	local publicTags = {}
 	for _, tag in ipairs(state.tags or {}) do
@@ -144,6 +263,7 @@ local function publishSnapshot()
 		polledAtMs = nowMs,
 		todayDate = todayStr,
 		quickAddSuccessSeq = state.quickAddSuccessSeq,
+		sortMode = state.sortMode,
 		activeTask = activePayload,
 		tags = publicTags,
 		today = todayView,
@@ -229,7 +349,7 @@ pollAll = function(force)
 		end
 
 		state.connected = true
-		local pending = 3
+		local pending = 2
 		local firstErr = nil
 		local pollErrors = {}
 
@@ -259,6 +379,7 @@ pollAll = function(force)
 				state.authRetryDone = false
 				state.rateLimitBackoffMs = 0
 				state.lastError = ""
+				ErrorLog.pruneTransientHealthErrors(state.errorLog)
 			end
 			updatePollSchedule()
 			publishSnapshot()
@@ -268,43 +389,44 @@ pollAll = function(force)
 			end
 		end
 
-		Api.getCurrentTask(apiUrl, state.token, function(err, task)
+		-- Fetch /tasks first in its own HTTP callback so decoding a large task list
+		-- never shares the same Luau CPU budget as DayView + publishSnapshot().
+		Api.getTasks(apiUrl, state.token, function(tasksErr, tasks)
 			if myGen ~= state.pollGeneration then
 				return
 			end
-			if err then
-				firstErr = firstErr or err
-				table.insert(pollErrors, { source = "poll:current", err = err })
-			else
-				state.activeTask = task
-			end
-			doneOne()
-		end)
-
-		Api.getTasks(apiUrl, state.token, function(err, tasks)
-			if myGen ~= state.pollGeneration then
-				return
-			end
-			if err then
-				firstErr = firstErr or err
-				table.insert(pollErrors, { source = "poll:tasks", err = err })
+			if tasksErr then
+				firstErr = firstErr or tasksErr
+				table.insert(pollErrors, { source = "poll:tasks", err = tasksErr })
 			else
 				state.tasks = tasks
 			end
-			doneOne()
-		end)
 
-		Api.getTags(apiUrl, state.token, function(err, tags)
-			if myGen ~= state.pollGeneration then
-				return
-			end
-			if err then
-				firstErr = firstErr or err
-				table.insert(pollErrors, { source = "poll:tags", err = err })
-			else
-				state.tags = tags
-			end
-			doneOne()
+			Api.getCurrentTask(apiUrl, state.token, function(err, task)
+				if myGen ~= state.pollGeneration then
+					return
+				end
+				if err then
+					firstErr = firstErr or err
+					table.insert(pollErrors, { source = "poll:current", err = err })
+				else
+					state.activeTask = task
+				end
+				doneOne()
+			end)
+
+			Api.getTags(apiUrl, state.token, function(err, tags)
+				if myGen ~= state.pollGeneration then
+					return
+				end
+				if err then
+					firstErr = firstErr or err
+					table.insert(pollErrors, { source = "poll:tags", err = err })
+				else
+					state.tags = tags
+				end
+				doneOne()
+			end)
 		end)
 	end)
 end
@@ -497,9 +619,16 @@ local function handleCommand(cmd, defaultSender)
 		state.errorLog = {}
 		state.lastError = ""
 		publishSnapshot()
+	elseif cmd.action == "set_sort" then
+		state.sortMode = DayView.normalizeSortMode(cmd.mode)
+		noctalia.state.set("task_sort_mode", state.sortMode)
+		publishSnapshot()
 	elseif cmd.action == "test_connection" then
 		runConnectionProbe()
+	elseif cmd.action == "dismiss_idle_pill" then
+		hideIdlePill()
 	elseif cmd.action == "start" and cmd.taskId then
+		hideIdlePill()
 		Api.startTask(apiUrl, state.token, tostring(cmd.taskId), onMutationDone)
 	elseif cmd.action == "stop" then
 		Api.stopTracking(apiUrl, state.token, onMutationDone)
@@ -510,7 +639,7 @@ local function handleCommand(cmd, defaultSender)
 	elseif cmd.action == "delete" and cmd.taskId then
 		Api.deleteTask(apiUrl, state.token, tostring(cmd.taskId), activeId, onMutationDone)
 	elseif cmd.action == "quick_add" and type(cmd.text) == "string" then
-		local parsed = QuickAdd.parse(cmd.text, state.tags, TimeUtil.getTodayDateString())
+		local parsed = QuickAdd.parse(cmd.text, state.tags, TimeUtil.getTodayDateString(), getNowMs())
 		if not parsed.ok then
 			state.lastError = recordError("quick_add", { status = 0, message = parsed.error or "Invalid task input" }, "Invalid task input")
 			publishSnapshot()
@@ -536,6 +665,7 @@ end
 
 watchCommandChannel("panel_cmd_json", "panel")
 watchCommandChannel("widget_cmd_json", "widget")
+watchCommandChannel("layer_cmd_json", "layer")
 
 function update()
 	pollAll(false)
@@ -549,6 +679,9 @@ function onConfigChanged()
 	state.probe = nil
 	state.authRetryDone = false
 	state.rateLimitBackoffMs = 0
+	state.idleSinceMs = nil
+	state.lastIdleAlertMs = nil
+	hideIdlePill()
 	state.token = ""
 	refreshToken()
 	pollAll(true)

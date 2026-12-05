@@ -1,0 +1,137 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { runNoctaliaLua } from "./helpers/run-noctalia-lua.mjs";
+
+const NOCTALIA_DIR = path.resolve(process.cwd());
+const MANIFEST_PATH = path.join(NOCTALIA_DIR, "plugin.toml");
+const IDLE_PILL_PATH = path.join(NOCTALIA_DIR, "idle_pill.luau");
+
+test("Dynamic Island Idle Pill contract: plugin.toml declares [[layer]] idle_pill -> idle_pill.luau", () => {
+  const toml = fs.readFileSync(MANIFEST_PATH, "utf8");
+  const layerBlock = toml.match(/\[\[layer\]\][\s\S]*?(?=\n\[\[|$)/);
+  assert.ok(layerBlock, "plugin.toml must declare a [[layer]] section");
+  assert.match(layerBlock[0], /^id\s*=\s*"idle_pill"/m, "[[layer]] must declare id = \"idle_pill\"");
+  assert.match(layerBlock[0], /^entry\s*=\s*"idle_pill\.luau"/m, "[[layer]] must declare entry = \"idle_pill.luau\"");
+  assert.ok(fs.existsSync(IDLE_PILL_PATH), "idle_pill.luau must exist");
+});
+
+test("Dynamic Island Idle Pill contract: idle_pill.luau uses theme colors only and zero noctalia.http calls", () => {
+  assert.ok(fs.existsSync(IDLE_PILL_PATH), "idle_pill.luau must exist");
+  const src = fs.readFileSync(IDLE_PILL_PATH, "utf8");
+  assert.match(src, /^--!nonstrict/m, "idle_pill.luau must start with --!nonstrict");
+  assert.doesNotMatch(
+    src,
+    /["']#[0-9a-fA-F]{3,8}["']/,
+    "idle_pill.luau must not hardcode hex color literals"
+  );
+  assert.doesNotMatch(
+    src,
+    /\bnoctalia\.http\b/,
+    "idle_pill.luau must never call noctalia.http"
+  );
+});
+
+test("Dynamic Island Idle Pill behavioral: handles nil/empty snapshot_json safely, renders rounded capsule with sanitized & Bearer-redacted next task, and dispatches Start & Dismiss over layer_cmd_json", () => {
+  runNoctaliaLua(`
+    local function findNodes(node, predicate, acc)
+      acc = acc or {}
+      if type(node) ~= "table" then return acc end
+      if predicate(node) then table.insert(acc, node) end
+      if type(node.children) == "table" then
+        for _, child in ipairs(node.children) do
+          findNodes(child, predicate, acc)
+        end
+      end
+      return acc
+    end
+
+    local function findLabelTexts(tree)
+      local labels = findNodes(tree, function(n) return n.kind == "label" end)
+      local texts = {}
+      for _, l in ipairs(labels) do
+        table.insert(texts, tostring(l.props.text or ""))
+      end
+      return table.concat(texts, " | ")
+    end
+
+    -- 1. Load with nil snapshot_json: must render safely without crashing
+    _G._test_host.stateStore["snapshot_json"] = nil
+    require("./idle_pill.luau")
+    assert(_G._test_host.layer.renderCount >= 1, "idle_pill must render on initial load even when snapshot_json is nil")
+    assert(_G._test_host.layer.lastTree ~= nil, "layer.lastTree must be populated")
+    assert(_G._test_host.layer.lastTree.props.radius == 24, "capsule root must have radius = 24")
+
+    -- Empty string snapshot_json must also remain safe
+    noctalia.state.set("snapshot_json", "")
+    assert(_G._test_host.layer.lastTree ~= nil, "layer.lastTree must remain valid on empty snapshot_json")
+
+    -- 2. Push snapshot with queued tasks including control chars, Bearer token, and long title
+    local snap = {
+      connected = true,
+      today = {
+        queuedCount = 3,
+        queued = {
+          { id = "task-top-42", title = "Deploy\\nBearer super-secret-tok\\twith extra long details that should be truncated cleanly" },
+          { id = "task-2", title = "Second task" },
+          { id = "task-3", title = "Third task" },
+        },
+      },
+    }
+    noctalia.state.set("snapshot_json", noctalia.json.encode(snap))
+
+    local tree = _G._test_host.layer.lastTree
+    assert(tree.props.radius == 24, "pill capsule must have radius = 24")
+
+    local allText = findLabelTexts(tree)
+    assert(allText:find("Idle · 3 queued · ", 1, true) ~= nil, "expected 'Idle · 3 queued · ' in: " .. allText)
+    assert(allText:find("super-secret-tok", 1, true) == nil, "Bearer secret must be redacted: " .. allText)
+    assert(allText:find("Bearer [REDACTED]", 1, true) ~= nil, "expected Bearer [REDACTED] in: " .. allText)
+    assert(allText:find("\\n", 1, true) == nil and allText:find("\\t", 1, true) == nil, "control chars must be sanitized")
+
+    -- 3. Click Start and Dismiss buttons and verify layer_cmd_json payloads & incrementing seq
+    local startBtns = findNodes(tree, function(n)
+      return n.kind == "button" and n.props.key == "pill-start" and n.props.text == "Start" and n.props.glyph == "player-play"
+    end)
+    assert(#startBtns == 1, "expected exactly 1 Start button with text='Start' when a queued task exists")
+    assert(type(startBtns[1].props.onClick) == "function", "Start button must have onClick")
+
+    local dismissBtns = findNodes(tree, function(n)
+      return n.kind == "button" and n.props.key == "pill-dismiss" and n.props.glyph == "x" and n.props.tooltip == "Dismiss"
+    end)
+    assert(#dismissBtns == 1, "expected exactly 1 Dismiss button with tooltip='Dismiss'")
+    assert(type(dismissBtns[1].props.onClick) == "function", "Dismiss button must have onClick")
+
+    startBtns[1].props.onClick()
+    local rawCmd1 = noctalia.state.get("layer_cmd_json")
+    assert(type(rawCmd1) == "string" and rawCmd1 ~= "", "clicking Start must write layer_cmd_json")
+    local cmd1 = noctalia.json.decode(rawCmd1)
+    assert(cmd1.action == "start", "expected action == 'start', got " .. tostring(cmd1.action))
+    assert(cmd1.taskId == "task-top-42", "expected taskId == 'task-top-42', got " .. tostring(cmd1.taskId))
+    assert(type(cmd1.seq) == "number" and cmd1.seq > 0, "expected positive numeric seq")
+
+    dismissBtns[1].props.onClick()
+    local rawCmd2 = noctalia.state.get("layer_cmd_json")
+    assert(type(rawCmd2) == "string" and rawCmd2 ~= "", "clicking Dismiss must write layer_cmd_json")
+    local cmd2 = noctalia.json.decode(rawCmd2)
+    assert(cmd2.action == "dismiss_idle_pill", "expected action == 'dismiss_idle_pill', got " .. tostring(cmd2.action))
+    assert(type(cmd2.seq) == "number" and cmd2.seq > cmd1.seq, "expected incrementing seq")
+
+    -- 4. When queue is empty, Start button is omitted while Dismiss remains available
+    local emptySnap = {
+      connected = true,
+      today = { queuedCount = 0, queued = {} },
+    }
+    noctalia.state.set("snapshot_json", noctalia.json.encode(emptySnap))
+    local emptyTree = _G._test_host.layer.lastTree
+    local emptyStartBtns = findNodes(emptyTree, function(n)
+      return n.kind == "button" and (n.props.key == "pill-start" or n.props.text == "Start" or n.props.glyph == "player-play")
+    end)
+    assert(#emptyStartBtns == 0, "Start button must be omitted when no queued task exists")
+    local emptyDismissBtns = findNodes(emptyTree, function(n)
+      return n.kind == "button" and n.props.key == "pill-dismiss" and n.props.glyph == "x"
+    end)
+    assert(#emptyDismissBtns == 1, "Dismiss button must remain available when queue is empty")
+  `);
+});

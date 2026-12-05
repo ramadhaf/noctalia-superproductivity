@@ -195,11 +195,14 @@ _G._test_host = {
   updateIntervalMs = nil,
   nowMs = nil,
   toggledPanels = {},
+  notifyCalls = {},
   clipboardCalls = {},
   clipboardOk = true,
+  layerCalls = { shown = {}, hidden = {}, configured = {} },
   bar = { glyph = nil, text = nil, tooltip = nil, renderCount = 0 },
   panel = { lastTree = nil, wantsSecondTicks = false, renderCount = 0 },
   desktopWidget = { lastTree = nil, wantsSecondTicks = false, renderCount = 0 },
+  layer = { lastTree = nil, renderCount = 0 },
 }
 
 _G.noctalia = {
@@ -215,6 +218,9 @@ _G.noctalia = {
     return os.time() * 1000
   end,
   togglePanel = function(id) table.insert(_G._test_host.toggledPanels, id) end,
+  notify = function(title, body, options)
+    table.insert(_G._test_host.notifyCalls, { title = title, body = body, options = options })
+  end,
   copyToClipboard = function(text, mime)
     table.insert(_G._test_host.clipboardCalls, { text = text, mime = mime })
     return _G._test_host.clipboardOk == true
@@ -267,6 +273,17 @@ _G.noctalia = {
       table.insert(_G._test_host.watchers[k], fn)
     end,
   },
+  layer = {
+    show = function(id)
+      table.insert(_G._test_host.layerCalls.shown, id)
+    end,
+    hide = function(id)
+      table.insert(_G._test_host.layerCalls.hidden, id)
+    end,
+    configure = function(id, opts)
+      table.insert(_G._test_host.layerCalls.configured, { id = id, opts = opts })
+    end,
+  },
 }
 
 _G.barWidget = {
@@ -293,6 +310,13 @@ _G.desktopWidget = {
     _G._test_host.desktopWidget.renderCount = _G._test_host.desktopWidget.renderCount + 1
   end,
   setWantsSecondTicks = function(b) _G._test_host.desktopWidget.wantsSecondTicks = b end,
+}
+
+_G.layer = {
+  render = function(tree)
+    _G._test_host.layer.lastTree = tree
+    _G._test_host.layer.renderCount = _G._test_host.layer.renderCount + 1
+  end,
 }
 
 local function mkNode(kind)

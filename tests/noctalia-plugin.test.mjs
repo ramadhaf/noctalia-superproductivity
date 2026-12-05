@@ -2206,3 +2206,205 @@ test("Regression (Service CPU Budget): pollAll finishes /tasks in its own callba
     assert(order[4] == "current" or order[4] == "tags", "step 4 must be current or tags, got: " .. tostring(order[4]))
   `);
 });
+
+test("Diagnostics Testing Menu: renders Test Pill and Test Toast buttons and triggers layer/notify via service and IPC", () => {
+  runNoctaliaLua(`
+    local function findNodes(node, pred, out)
+      out = out or {}
+      if type(node) ~= "table" then return out end
+      if pred(node) then table.insert(out, node) end
+      for _, c in ipairs(node.children or {}) do findNodes(c, pred, out) end
+      return out
+    end
+
+    _test_host.config.api_url = "http://127.0.0.1:3876"
+    _test_host.config.api_token = "tok-diag-test"
+    _test_host.httpHandler = function(req)
+      if req.url:find("/health", 1, true) then
+        return { ok = true, status = 200, body = '{"ok":true}' }
+      elseif req.url:find("/task-control/current", 1, true) then
+        return { ok = true, status = 200, body = "null" }
+      end
+      return { ok = true, status = 200, body = "[]" }
+    end
+
+    assert(loadfile(arg[1] .. "/service.luau"))()
+    assert(loadfile(arg[1] .. "/panel.luau"))()
+    onOpen(nil)
+    onToggleErrorLog()
+
+    local pillBtn = findNodes(_test_host.panel.lastTree, function(n) return n.kind == "button" and n.props.key == "diag-test-pill" end)[1]
+    local toastBtn = findNodes(_test_host.panel.lastTree, function(n) return n.kind == "button" and n.props.key == "diag-test-toast" end)[1]
+    assert(pillBtn ~= nil and pillBtn.props.text == "Test Pill", "diagnostics view must render Test Pill button")
+    assert(toastBtn ~= nil and toastBtn.props.text == "Test Toast", "diagnostics view must render Test Toast button")
+
+    onTestIdlePillClicked()
+    assert(#_test_host.layerCalls.shown == 1 and _test_host.layerCalls.shown[1] == "idle_pill", "Test Pill must show idle_pill layer")
+
+    onTestDueToastClicked()
+    assert(#_test_host.notifyCalls == 1 and _test_host.notifyCalls[1].title == "Task reminder", "Test Toast must fire Task reminder toast")
+
+    -- IPC triggers work too
+    onIpc("test_pill", nil)
+    assert(#_test_host.layerCalls.shown == 2, "IPC test_pill must show idle_pill layer")
+    onIpc("test_toast", nil)
+    assert(#_test_host.notifyCalls == 2, "IPC test_toast must fire Task reminder toast")
+    onClose()
+  `);
+});
+
+test("Payload Diet (DayView): strips _order from all items and empties done subtasks while preserving counts and queued subtasks", () => {
+  runNoctaliaLua(`
+    local DayView = require("./lib/day_view.luau")
+    local tasks = {
+      -- Today queued parent with 2 subtasks
+      { id = "tq1", title = "Today queued", isDone = false, dueDay = "2026-04-12", subTaskIds = { "tqs1", "tqs2" } },
+      { id = "tqs1", title = "Queued sub 1", isDone = true, parentId = "tq1" },
+      { id = "tqs2", title = "Queued sub 2", isDone = false, parentId = "tq1" },
+      -- Today done parent with 2 subtasks
+      { id = "td1", title = "Today done", isDone = true, doneOn = "2026-04-12", subTaskIds = { "tds1", "tds2" } },
+      { id = "tds1", title = "Done sub 1", isDone = true, parentId = "td1" },
+      { id = "tds2", title = "Done sub 2", isDone = false, parentId = "td1" },
+      -- Yesterday queued parent with 1 subtask
+      { id = "yq1", title = "Yesterday queued", isDone = false, dueDay = "2026-04-11", subTaskIds = { "yqs1" } },
+      { id = "yqs1", title = "Yest queued sub", isDone = false, parentId = "yq1" },
+      -- Yesterday done parent with 2 subtasks
+      { id = "yd1", title = "Yesterday done", isDone = true, doneOn = "2026-04-11", subTaskIds = { "yds1", "yds2" } },
+      { id = "yds1", title = "Yest done sub 1", isDone = true, parentId = "yd1" },
+      { id = "yds2", title = "Yest done sub 2", isDone = true, parentId = "yd1" },
+    }
+
+    local todayView, yestView = DayView.buildTodayAndYesterday(tasks, nil, 0, "2026-04-12", {}, "default")
+    assert(#todayView.queued == 2, "expected 2 today queued (tq1 + overdue yq1)")
+    assert(#todayView.done == 1, "expected 1 today done")
+    assert(#yestView.queued == 1, "expected 1 yesterday queued")
+    assert(#yestView.done == 1, "expected 1 yesterday done")
+
+    for _, bucket in ipairs({ todayView.queued, todayView.done, yestView.queued, yestView.done }) do
+      for _, item in ipairs(bucket) do
+        assert(item._order == nil, "item " .. tostring(item.id) .. " must not carry _order")
+      end
+    end
+
+    -- Queued items retain full subtasks
+    local tq1 = nil
+    for _, item in ipairs(todayView.queued) do
+      if item.id == "tq1" then tq1 = item end
+    end
+    assert(tq1 ~= nil, "tq1 must be present")
+    assert(type(tq1.subtasks) == "table" and #tq1.subtasks == 2, "queued item must retain full subtasks")
+    assert(tq1.subtaskTotal == 2 and tq1.subtaskDone == 1, "queued subtask counts must be preserved")
+    assert(type(yestView.queued[1].subtasks) == "table" and #yestView.queued[1].subtasks == 1, "yesterday queued item must retain full subtasks")
+
+    -- Done items have empty subtasks table while preserving subtaskTotal/subtaskDone
+    local td1 = todayView.done[1]
+    assert(type(td1.subtasks) == "table" and #td1.subtasks == 0, "today done item must have empty subtasks")
+    assert(td1.subtaskTotal == 2 and td1.subtaskDone == 1, "today done item must preserve subtaskTotal/subtaskDone")
+
+    local yd1 = yestView.done[1]
+    assert(type(yd1.subtasks) == "table" and #yd1.subtasks == 0, "yesterday done item must have empty subtasks")
+    assert(yd1.subtaskTotal == 2 and yd1.subtaskDone == 2, "yesterday done item must preserve subtaskTotal/subtaskDone")
+  `);
+});
+
+test("Fingerprint Skip (Service): skips unchanged snapshot_json republish while still firing idle/due alerts and republishes on any change", () => {
+  runNoctaliaLua(`
+    local baseMs = 1700000000000
+    local dueAtMs = baseMs + 5 * 60000
+    _test_host.nowMs = baseMs
+    _test_host.config.api_url = "http://127.0.0.1:3876"
+    _test_host.config.api_token = "tok-fp-test"
+    _test_host.config.idle_alert_min = 10
+    _test_host.config.idle_alert_repeat_min = 30
+
+    local todayStr = os.date("%Y-%m-%d")
+    local tasks = {
+      { id = "t1", title = "Focus task", isDone = false, dueDay = todayStr, dueWithTime = dueAtMs, timeSpent = 0, timeEstimate = 1800000 },
+    }
+    local currentTask = nil
+    local tags = { { id = "tag-1", title = "Work" } }
+    local healthy = true
+
+    _test_host.httpHandler = function(req)
+      if req.url:find("/health", 1, true) then
+        if not healthy then return { ok = false, status = 0, body = "" } end
+        return { ok = true, status = 200, body = '{"ok":true}' }
+      elseif req.url:find("/tasks", 1, true) then
+        return { ok = true, status = 200, body = noctalia.json.encode(tasks) }
+      elseif req.url:find("/task-control/current", 1, true) then
+        if currentTask == nil then
+          return { ok = true, status = 200, body = "null" }
+        end
+        return { ok = true, status = 200, body = noctalia.json.encode(currentTask) }
+      elseif req.url:find("/tags", 1, true) then
+        return { ok = true, status = 200, body = noctalia.json.encode(tags) }
+      end
+      return { ok = true, status = 200, body = "{}" }
+    end
+
+    local publishCount = 0
+    noctalia.state.watch("snapshot_json", function()
+      publishCount = publishCount + 1
+    end)
+
+    assert(loadfile(arg[1] .. "/service.luau"))()
+    assert(publishCount == 1, "initial poll must publish snapshot_json once, got: " .. tostring(publishCount))
+
+    -- Consecutive identical poll 5 minutes later: must NOT republish snapshot_json,
+    -- YET must still fire due-time toast alert for t1!
+    _test_host.nowMs = dueAtMs
+    update()
+    assert(publishCount == 1, "identical poll must skip snapshot_json republish, got: " .. tostring(publishCount))
+    assert(#_test_host.notifyCalls == 1, "due-time alert must still fire on skipped poll, got: " .. tostring(#_test_host.notifyCalls))
+
+    -- Consecutive identical poll 10 minutes after baseMs: must NOT republish snapshot_json,
+    -- YET must still trigger idle_pill!
+    _test_host.nowMs = baseMs + 10 * 60000
+    update()
+    assert(publishCount == 1, "second identical poll must still skip snapshot_json republish, got: " .. tostring(publishCount))
+    assert(#_test_host.layerCalls.shown == 1 and _test_host.layerCalls.shown[1] == "idle_pill", "idle_pill must still fire on skipped poll")
+
+    -- Task change (timeSpent changes) immediately republishes
+    tasks[1].timeSpent = 60000
+    _test_host.nowMs = baseMs + 11 * 60000
+    update()
+    assert(publishCount == 2, "task change must immediately republish snapshot_json, got: " .. tostring(publishCount))
+
+    -- Active task change immediately republishes
+    currentTask = { id = "t1", title = "Focus task", timeSpent = 60000, timeEstimate = 1800000 }
+    _test_host.nowMs = baseMs + 12 * 60000
+    update()
+    assert(publishCount == 3, "activeTask change must immediately republish snapshot_json, got: " .. tostring(publishCount))
+
+    -- Sort mode change immediately republishes
+    noctalia.state.set("panel_cmd_json", noctalia.json.encode({
+      sender = "panel",
+      seq = 1,
+      action = "set_sort",
+      mode = "alpha",
+    }))
+    assert(publishCount == 4, "set_sort must immediately republish snapshot_json, got: " .. tostring(publishCount))
+
+    -- Going offline (error log + connected change) immediately republishes
+    healthy = false
+    _test_host.nowMs = baseMs + 13 * 60000
+    update()
+    assert(publishCount == 5, "offline error must immediately republish snapshot_json, got: " .. tostring(publishCount))
+
+    -- clear_error_log forces republish
+    noctalia.state.set("panel_cmd_json", noctalia.json.encode({
+      sender = "panel",
+      seq = 2,
+      action = "clear_error_log",
+    }))
+    assert(publishCount == 6, "clear_error_log must immediately republish snapshot_json, got: " .. tostring(publishCount))
+
+    -- onConfigChanged forces republish even if state is otherwise identical
+    healthy = true
+    onConfigChanged()
+    assert(publishCount == 7, "onConfigChanged must force republish, got: " .. tostring(publishCount))
+    local countBeforeSecondConfig = publishCount
+    onConfigChanged()
+    assert(publishCount == countBeforeSecondConfig + 1, "onConfigChanged must force republish even on identical data, got: " .. tostring(publishCount))
+  `);
+});

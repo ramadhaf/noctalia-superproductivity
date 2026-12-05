@@ -257,9 +257,10 @@ local function buildDayFromIndex(dayKey, targetDate, targetStartMs, matched, ind
 	local taskById = index.taskById
 	local childrenByParent = index.childrenByParent
 	local tagTitleById = index.tagTitleById
-	local function resolveTaskSubtasks(parentTask, parentIdStr)
+	local function resolveTaskSubtasks(parentTask, parentIdStr, includeList)
 		local out = {}
 		local seen = {}
+		local totalCount = 0
 		local doneCount = 0
 
 		local function pushSub(sub)
@@ -271,13 +272,17 @@ local function buildDayFromIndex(dayKey, targetDate, targetStartMs, matched, ind
 				return
 			end
 			seen[sid] = true
-			local subActive = (activeTaskId ~= nil and activeTaskId ~= "" and sid == tostring(activeTaskId))
-			local subBase = math.max(0, tonumber(sub.timeSpent) or 0)
-			local subSpent = subActive and math.max(subBase, tonumber(activeTaskElapsedMs) or subBase) or subBase
+			totalCount = totalCount + 1
 			local subDone = sub.isDone == true
 			if subDone then
 				doneCount = doneCount + 1
 			end
+			if not includeList then
+				return
+			end
+			local subActive = (activeTaskId ~= nil and activeTaskId ~= "" and sid == tostring(activeTaskId))
+			local subBase = math.max(0, tonumber(sub.timeSpent) or 0)
+			local subSpent = subActive and math.max(subBase, tonumber(activeTaskElapsedMs) or subBase) or subBase
 			table.insert(out, {
 				id = sid,
 				title = TimeUtil.sanitizeSingleLineText(sub.title, MAX_TITLE_CHARS),
@@ -302,7 +307,7 @@ local function buildDayFromIndex(dayKey, targetDate, targetStartMs, matched, ind
 				pushSub(sub)
 			end
 		end
-		return out, #out, doneCount
+		return out, totalCount, doneCount
 	end
 
 	local deduped, dedupedIds = dedupTasks(matched, allTaskIds, activeTaskId)
@@ -364,12 +369,13 @@ local function buildDayFromIndex(dayKey, targetDate, targetStartMs, matched, ind
 			end
 		end
 
-		local subtasks, subtaskTotal, subtaskDone = resolveTaskSubtasks(task, idStr)
+		local isDone = task.isDone == true
+		local subtasks, subtaskTotal, subtaskDone = resolveTaskSubtasks(task, idStr, not isDone)
 
 		local item = {
 			id = idStr,
 			title = TimeUtil.sanitizeSingleLineText(task.title, MAX_TITLE_CHARS),
-			isDone = task.isDone == true,
+			isDone = isDone,
 			isActive = isActive,
 			isOverdue = (dayKey == "today") and M.isTaskOverdue(task, today, targetStartMs) or false,
 			dueDay = (type(task.dueDay) == "string" and task.dueDay ~= "") and task.dueDay or "",
@@ -379,15 +385,15 @@ local function buildDayFromIndex(dayKey, targetDate, targetStartMs, matched, ind
 			isOverEstimate = isOverEstimate,
 			tags = taskTags,
 			tagIds = taskTagIds,
-			subtasks = subtasks,
+			subtasks = isDone and {} or subtasks,
 			subtaskTotal = subtaskTotal,
 			subtaskDone = subtaskDone,
-			_order = idx,
 		}
 
 		if item.isDone then
 			table.insert(done, item)
 		else
+			item._order = idx
 			table.insert(queued, item)
 			if not hasParentInView and estMs > spentMs then
 				remainingMs = remainingMs + (estMs - spentMs)
@@ -399,6 +405,9 @@ local function buildDayFromIndex(dayKey, targetDate, targetStartMs, matched, ind
 	table.sort(queued, function(a, b)
 		return compareQueued(a, b, effectiveSortMode)
 	end)
+	for _, item in ipairs(queued) do
+		item._order = nil
+	end
 
 	table.sort(tagOrder, function(a, b)
 		if a.count ~= b.count then

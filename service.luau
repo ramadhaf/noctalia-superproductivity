@@ -46,9 +46,12 @@ local state = {
 	idleSinceMs = nil,
 	lastIdleAlertMs = nil,
 	idlePillVisible = false,
+	idlePillManualTest = false,
 	firedDueAlerts = {},
 	firedDueAlertsCount = 0,
 	lastCmdBySender = {},
+	lastSnapshotFingerprint = nil,
+	cachedTodayView = nil,
 }
 
 local function getNowMs()
@@ -139,6 +142,7 @@ local function showIdlePill()
 end
 
 local function hideIdlePill()
+	state.idlePillManualTest = false
 	if not state.idlePillVisible then
 		return
 	end
@@ -153,7 +157,9 @@ local function evaluateIdleAlert(nowMs, todayView)
 	if not state.connected or state.activeTask ~= nil or queuedCount <= 0 then
 		state.idleSinceMs = nil
 		state.lastIdleAlertMs = nil
-		hideIdlePill()
+		if not state.idlePillManualTest then
+			hideIdlePill()
+		end
 		return
 	end
 	if state.idleSinceMs == nil then
@@ -161,7 +167,9 @@ local function evaluateIdleAlert(nowMs, todayView)
 	end
 	local delayMin, repeatMin = getIdleAlertConfig()
 	if delayMin <= 0 then
-		hideIdlePill()
+		if not state.idlePillManualTest then
+			hideIdlePill()
+		end
 		return
 	end
 	if (nowMs - state.idleSinceMs) < (delayMin * 60000) then
@@ -221,8 +229,71 @@ local function evaluateDueTimeAlerts(nowMs)
 	end
 end
 
-local function publishSnapshot()
+local function computeSnapshotFingerprint(todayStr)
+	local parts = {
+		state.connected and "1" or "0",
+		todayStr or "",
+		state.sortMode or "default",
+		state.lastError or "",
+		tostring(#(state.errorLog or {})),
+		tostring((state.errorLog and state.errorLog[1] and state.errorLog[1].count) or 0),
+		tostring(state.quickAddSuccessSeq or 0),
+		tostring(state.rateLimitBackoffMs or 0),
+		tostring(state.tokenSource or ""),
+	}
+
+	local active = state.activeTask
+	if type(active) == "table" and active.id ~= nil then
+		table.insert(parts, "A:" .. tostring(active.id) .. ":" .. tostring(active.title or "") .. ":" .. tostring(active.timeSpent or 0) .. ":" .. tostring(active.timeEstimate or 0) .. ":" .. tostring(active.startedAt or active.trackingStartedAt or 0))
+	else
+		table.insert(parts, "A:none")
+	end
+
+	local probe = state.probe
+	if type(probe) == "table" then
+		table.insert(parts, "P:" .. (probe.running and "1" or "0") .. ":" .. (probe.ok and "1" or "0") .. ":" .. tostring(#(probe.steps or {})) .. ":" .. tostring(probe.ranAt or ""))
+	else
+		table.insert(parts, "P:none")
+	end
+
+	local tags = state.tags or {}
+	table.insert(parts, "G:" .. tostring(#tags))
+	for _, tag in ipairs(tags) do
+		if type(tag) == "table" and tag.id ~= nil then
+			table.insert(parts, tostring(tag.id) .. "=" .. tostring(tag.title or ""))
+		end
+	end
+
+	local tasks = state.tasks or {}
+	table.insert(parts, "T:" .. tostring(#tasks))
+	for _, task in ipairs(tasks) do
+		if type(task) == "table" and task.id ~= nil then
+			table.insert(parts,
+				tostring(task.id)
+				.. "\31" .. tostring(task.title or "")
+				.. "\31" .. (task.isDone == true and "1" or "0")
+				.. "\31" .. tostring(task.timeSpent or 0)
+				.. "\31" .. tostring(task.timeEstimate or 0)
+				.. "\31" .. tostring(task.dueDay or "")
+				.. "\31" .. tostring(task.dueWithTime or "")
+				.. "\31" .. tostring(task.parentId or "")
+			)
+		end
+	end
+
+	return table.concat(parts, "\30")
+end
+
+local function publishSnapshot(force)
 	local nowMs = getNowMs()
+	local todayStr = TimeUtil.getTodayDateString()
+	local fingerprint = computeSnapshotFingerprint(todayStr)
+	if force ~= true and state.cachedTodayView ~= nil and state.lastSnapshotFingerprint == fingerprint then
+		evaluateIdleAlert(nowMs, state.cachedTodayView)
+		evaluateDueTimeAlerts(nowMs)
+		return
+	end
+
 	local activeId = nil
 	local activeElapsed = 0
 	local activePayload = nil
@@ -236,9 +307,9 @@ local function publishSnapshot()
 			timeEstimate = math.max(0, tonumber(state.activeTask.timeEstimate) or 0),
 		}
 	end
-	local todayStr = TimeUtil.getTodayDateString()
 
 	local todayView, yesterdayView = DayView.buildTodayAndYesterday(state.tasks, activeId, activeElapsed, todayStr, state.tags, state.sortMode)
+	state.cachedTodayView = todayView
 	evaluateIdleAlert(nowMs, todayView)
 	evaluateDueTimeAlerts(nowMs)
 
@@ -285,6 +356,7 @@ local function publishSnapshot()
 
 	local ok, encoded = pcall(noctalia.json.encode, payload)
 	if ok and type(encoded) == "string" then
+		state.lastSnapshotFingerprint = fingerprint
 		noctalia.state.set("snapshot_json", encoded)
 	end
 end
@@ -340,10 +412,10 @@ pollAll = function(force)
 			state.pollInFlight = false
 			state.lastPollDurationMs = math.max(0, math.floor(getNowMs() - pollStartedMs))
 			updatePollSchedule()
-			publishSnapshot()
+			publishSnapshot(force == true)
 			if state.pendingRepoll then
 				state.pendingRepoll = false
-				pollAll(false)
+				pollAll(true)
 			end
 			return
 		end
@@ -382,10 +454,10 @@ pollAll = function(force)
 				ErrorLog.pruneTransientHealthErrors(state.errorLog)
 			end
 			updatePollSchedule()
-			publishSnapshot()
+			publishSnapshot(force == true)
 			if state.pendingRepoll then
 				state.pendingRepoll = false
-				pollAll(false)
+				pollAll(true)
 			end
 		end
 
@@ -442,7 +514,7 @@ local function runConnectionProbe()
 		ok = false,
 		steps = {},
 	}
-	publishSnapshot()
+	publishSnapshot(true)
 
 	local resolvedToken, resolvedSource = Api.resolveTokenWithSource(cfgToken)
 	local validUrl = TimeUtil.validateHttpUrl(apiUrl, "http://127.0.0.1:3876")
@@ -500,7 +572,7 @@ local function runConnectionProbe()
 			ok = allOk,
 			steps = steps,
 		}
-		publishSnapshot()
+		publishSnapshot(true)
 	end
 
 	if not urlOk then
@@ -599,7 +671,7 @@ local function handleCommand(cmd, defaultSender)
 				state.authRetryDone = false
 			end
 			updatePollSchedule()
-			publishSnapshot()
+			publishSnapshot(true)
 			return
 		end
 		state.lastError = ""
@@ -618,13 +690,21 @@ local function handleCommand(cmd, defaultSender)
 	elseif cmd.action == "clear_error_log" then
 		state.errorLog = {}
 		state.lastError = ""
-		publishSnapshot()
+		publishSnapshot(true)
 	elseif cmd.action == "set_sort" then
 		state.sortMode = DayView.normalizeSortMode(cmd.mode)
 		noctalia.state.set("task_sort_mode", state.sortMode)
-		publishSnapshot()
+		publishSnapshot(true)
 	elseif cmd.action == "test_connection" then
 		runConnectionProbe()
+	elseif cmd.action == "test_idle_pill" then
+		state.idlePillManualTest = true
+		showIdlePill()
+	elseif cmd.action == "test_due_toast" then
+		if type(noctalia.notify) == "function" then
+			local scheduledStr = os.date("%H:%M", math.floor(getNowMs() / 1000))
+			pcall(noctalia.notify, "Task reminder", "Test scheduled task (scheduled " .. scheduledStr .. ")")
+		end
 	elseif cmd.action == "dismiss_idle_pill" then
 		hideIdlePill()
 	elseif cmd.action == "start" and cmd.taskId then
@@ -642,7 +722,7 @@ local function handleCommand(cmd, defaultSender)
 		local parsed = QuickAdd.parse(cmd.text, state.tags, TimeUtil.getTodayDateString(), getNowMs())
 		if not parsed.ok then
 			state.lastError = recordError("quick_add", { status = 0, message = parsed.error or "Invalid task input" }, "Invalid task input")
-			publishSnapshot()
+			publishSnapshot(true)
 			return
 		end
 		Api.createTask(apiUrl, state.token, parsed.taskPayload, function(err)
@@ -681,6 +761,8 @@ function onConfigChanged()
 	state.rateLimitBackoffMs = 0
 	state.idleSinceMs = nil
 	state.lastIdleAlertMs = nil
+	state.lastSnapshotFingerprint = nil
+	state.cachedTodayView = nil
 	hideIdlePill()
 	state.token = ""
 	refreshToken()
@@ -694,6 +776,10 @@ function onIpc(event, payload)
 		handleCommand({ action = "stop" }, "ipc")
 	elseif event == "quick_add" and type(payload) == "string" and payload ~= "" then
 		handleCommand({ action = "quick_add", text = payload }, "ipc")
+	elseif event == "test_pill" then
+		handleCommand({ action = "test_idle_pill" }, "ipc")
+	elseif event == "test_toast" then
+		handleCommand({ action = "test_due_toast" }, "ipc")
 	end
 end
 

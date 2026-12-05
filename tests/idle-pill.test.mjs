@@ -14,6 +14,7 @@ test("Dynamic Island Idle Pill contract: plugin.toml declares [[layer]] idle_pil
   assert.ok(layerBlock, "plugin.toml must declare a [[layer]] section");
   assert.match(layerBlock[0], /^id\s*=\s*"idle_pill"/m, "[[layer]] must declare id = \"idle_pill\"");
   assert.match(layerBlock[0], /^entry\s*=\s*"idle_pill\.luau"/m, "[[layer]] must declare entry = \"idle_pill.luau\"");
+  assert.match(layerBlock[0], /^margins\s*=\s*\{\s*top\s*=\s*8\s*\}/m, "[[layer]] must declare margins = { top = 8 }");
   assert.ok(fs.existsSync(IDLE_PILL_PATH), "idle_pill.luau must exist");
 });
 
@@ -82,26 +83,45 @@ test("Dynamic Island Idle Pill behavioral: handles nil/empty snapshot_json safel
     noctalia.state.set("snapshot_json", noctalia.json.encode(snap))
 
     local tree = _G._test_host.layer.lastTree
+    assert(tree.kind == "column", "capsule root must be a ui.column card, got " .. tostring(tree.kind))
+    assert(tree.props.key == "idle-pill-capsule", "capsule root must have key = 'idle-pill-capsule'")
     assert(tree.props.radius == 24, "pill capsule must have radius = 24")
+    assert(type(tree.props.fill) == "string" and tree.props.fill ~= "", "capsule root must set fill color")
+    assert(type(tree.props.border) == "string" and tree.props.border ~= "", "capsule root must set border color")
+    assert(tree.props.borderWidth == 1, "capsule root must set borderWidth = 1")
+    assert(type(tree.children) == "table" and #tree.children == 1, "capsule root must wrap a single inner row")
+    local innerRow = tree.children[1]
+    assert(innerRow.kind == "row", "capsule root child must be a ui.row, got " .. tostring(innerRow.kind))
 
-    local allText = findLabelTexts(tree)
+    local pillTexts = findNodes(innerRow, function(n)
+      return n.kind == "label" and n.props.key == "pill-text"
+    end)
+    assert(#pillTexts == 1, "expected pill-text label inside inner ui.row")
+
+    local allText = findLabelTexts(innerRow)
     assert(allText:find("Idle · 3 queued · ", 1, true) ~= nil, "expected 'Idle · 3 queued · ' in: " .. allText)
     assert(allText:find("super-secret-tok", 1, true) == nil, "Bearer secret must be redacted: " .. allText)
     assert(allText:find("Bearer [REDACTED]", 1, true) ~= nil, "expected Bearer [REDACTED] in: " .. allText)
     assert(allText:find("\\n", 1, true) == nil and allText:find("\\t", 1, true) == nil, "control chars must be sanitized")
 
-    -- 3. Click Start and Dismiss buttons and verify layer_cmd_json payloads & incrementing seq
-    local startBtns = findNodes(tree, function(n)
+    -- 3. Click Start and Dismiss buttons inside inner row and verify layer_cmd_json payloads & incrementing seq
+    local startBtns = findNodes(innerRow, function(n)
       return n.kind == "button" and n.props.key == "pill-start" and n.props.text == "Start" and n.props.glyph == "player-play"
     end)
     assert(#startBtns == 1, "expected exactly 1 Start button with text='Start' when a queued task exists")
     assert(type(startBtns[1].props.onClick) == "function", "Start button must have onClick")
 
-    local dismissBtns = findNodes(tree, function(n)
+    local dismissBtns = findNodes(innerRow, function(n)
       return n.kind == "button" and n.props.key == "pill-dismiss" and n.props.glyph == "x" and n.props.tooltip == "Dismiss"
     end)
     assert(#dismissBtns == 1, "expected exactly 1 Dismiss button with tooltip='Dismiss'")
     assert(type(dismissBtns[1].props.onClick) == "function", "Dismiss button must have onClick")
+
+    -- onOpen(nil) must trigger a fresh render
+    assert(type(onOpen) == "function", "idle_pill must define global onOpen")
+    local rendersBeforeOpen = _G._test_host.layer.renderCount
+    onOpen(nil)
+    assert(_G._test_host.layer.renderCount == rendersBeforeOpen + 1, "onOpen(nil) must trigger a layer render")
 
     startBtns[1].props.onClick()
     local rawCmd1 = noctalia.state.get("layer_cmd_json")

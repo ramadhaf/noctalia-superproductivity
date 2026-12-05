@@ -12,7 +12,6 @@ local TimeUtil = require("./lib/time_util.luau")
 local UiShared = require("./lib/ui_shared.luau")
 
 local PILL_WIDTH = 420
-local PILL_HEIGHT = 48
 local PILL_RADIUS = 24
 local MAX_TITLE_CHARS = 32
 
@@ -94,19 +93,22 @@ local function renderPill()
 		})
 	)
 
-	layer.render(ui.row({
+	layer.render(ui.column({
 		key = "idle-pill-capsule",
 		width = PILL_WIDTH,
-		height = PILL_HEIGHT,
 		paddingH = 14,
 		paddingV = 8,
-		gap = 8,
 		radius = PILL_RADIUS,
-		align = "center",
 		fill = colors.surfaceCard,
 		border = colors.outline,
 		borderWidth = 1,
-	}, children))
+	}, {
+		ui.row({
+			key = "idle-pill-row",
+			gap = 8,
+			align = "center",
+		}, children),
+	}))
 end
 
 local function applySnapshotRaw(raw)
@@ -118,4 +120,12 @@ local function applySnapshotRaw(raw)
 end
 
 noctalia.state.watch("snapshot_json", applySnapshotRaw)
+
+function onOpen(_context)
+	applySnapshotRaw(noctalia.state.get("snapshot_json"))
+end
+
+function onClose()
+end
+
 applySnapshotRaw(noctalia.state.get("snapshot_json"))

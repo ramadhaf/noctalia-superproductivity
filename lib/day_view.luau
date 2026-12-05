@@ -10,6 +10,55 @@ local M = {}
 
 local MAX_TITLE_CHARS = 300
 
+M.SORT_MODES = { "default", "overdue", "shortest", "longest", "alpha" }
+
+local VALID_SORT_MODES = {
+	default = true,
+	overdue = true,
+	shortest = true,
+	longest = true,
+	alpha = true,
+}
+
+function M.normalizeSortMode(mode)
+	if type(mode) == "string" and VALID_SORT_MODES[mode] then
+		return mode
+	end
+	return "default"
+end
+
+local function compareQueued(a, b, sortMode)
+	if a.isActive ~= b.isActive then
+		return a.isActive
+	end
+	if sortMode == "overdue" then
+		if a.isOverdue ~= b.isOverdue then
+			return a.isOverdue == true
+		end
+	elseif sortMode == "shortest" or sortMode == "longest" then
+		local aEst = tonumber(a.timeEstimate) or 0
+		local bEst = tonumber(b.timeEstimate) or 0
+		local aHas = aEst > 0
+		local bHas = bEst > 0
+		if aHas ~= bHas then
+			return aHas
+		end
+		if aHas and aEst ~= bEst then
+			if sortMode == "shortest" then
+				return aEst < bEst
+			end
+			return aEst > bEst
+		end
+	elseif sortMode == "alpha" then
+		local aTitle = tostring(a.title or ""):lower()
+		local bTitle = tostring(b.title or ""):lower()
+		if aTitle ~= bTitle then
+			return aTitle < bTitle
+		end
+	end
+	return a._order < b._order
+end
+
 local function dayEpochBoundsMs(dateStr)
 	local y, m, d = dateStr:match("^(%d%d%d%d)%-(%d%d)%-(%d%d)$")
 	if not y then
@@ -203,7 +252,7 @@ function M.computeActiveElapsedMs(task, nowMs)
 	return baseSpent
 end
 
-local function buildDayFromIndex(dayKey, targetDate, targetStartMs, matched, index, activeTaskId, activeTaskElapsedMs, today)
+local function buildDayFromIndex(dayKey, targetDate, targetStartMs, matched, index, activeTaskId, activeTaskElapsedMs, today, sortMode)
 	local allTaskIds = index.allTaskIds
 	local taskById = index.taskById
 	local childrenByParent = index.childrenByParent
@@ -346,11 +395,9 @@ local function buildDayFromIndex(dayKey, targetDate, targetStartMs, matched, ind
 		end
 	end
 
+	local effectiveSortMode = M.normalizeSortMode(sortMode)
 	table.sort(queued, function(a, b)
-		if a.isActive ~= b.isActive then
-			return a.isActive
-		end
-		return a._order < b._order
+		return compareQueued(a, b, effectiveSortMode)
 	end)
 
 	table.sort(tagOrder, function(a, b)
@@ -373,7 +420,7 @@ local function buildDayFromIndex(dayKey, targetDate, targetStartMs, matched, ind
 	}
 end
 
-function M.buildTodayAndYesterday(allTasks, activeTaskId, activeTaskElapsedMs, todayDateStr, allTags)
+function M.buildTodayAndYesterday(allTasks, activeTaskId, activeTaskElapsedMs, todayDateStr, allTags, sortMode)
 	local today = TimeUtil.isValidIsoDateString(todayDateStr) and todayDateStr or TimeUtil.getTodayDateString()
 	local yesterday = TimeUtil.previousLocalDateString(today)
 	local todayStartMs, todayEndMs = dayEpochBoundsMs(today)
@@ -436,7 +483,8 @@ function M.buildTodayAndYesterday(allTasks, activeTaskId, activeTaskElapsedMs, t
 		index,
 		activeTaskId,
 		activeTaskElapsedMs,
-		today
+		today,
+		sortMode
 	)
 	local yesterdayView = buildDayFromIndex(
 		"yesterday",
@@ -446,13 +494,14 @@ function M.buildTodayAndYesterday(allTasks, activeTaskId, activeTaskElapsedMs, t
 		index,
 		activeTaskId,
 		activeTaskElapsedMs,
-		today
+		today,
+		sortMode
 	)
 	return todayView, yesterdayView
 end
 
-function M.buildDaySnapshot(allTasks, activeTaskId, activeTaskElapsedMs, viewedDay, todayDateStr, allTags)
-	local todayView, yesterdayView = M.buildTodayAndYesterday(allTasks, activeTaskId, activeTaskElapsedMs, todayDateStr, allTags)
+function M.buildDaySnapshot(allTasks, activeTaskId, activeTaskElapsedMs, viewedDay, todayDateStr, allTags, sortMode)
+	local todayView, yesterdayView = M.buildTodayAndYesterday(allTasks, activeTaskId, activeTaskElapsedMs, todayDateStr, allTags, sortMode)
 	if viewedDay == "yesterday" then
 		return yesterdayView
 	end

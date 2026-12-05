@@ -45,17 +45,27 @@ local function renderBar()
 	if type(active) == "table" and active.id then
 		local deltaMs = UiShared.computeLiveDeltaMs(snapshot)
 		local liveElapsedMs = (tonumber(active.elapsedMs) or 0) + deltaMs
+		local estMs = math.max(0, tonumber(active.timeEstimate) or 0)
+		local isOverEstimate = (estMs > 0 and liveElapsedMs > estMs)
 		local liveLoggedMs = (tonumber(today.loggedTotalMs) or 0) + deltaMs
 		local clockStr = TimeUtil.formatDurationClock(liveElapsedMs)
 		local loggedStr = TimeUtil.formatCompactDuration(liveLoggedMs)
 		local cleanTitle = TimeUtil.sanitizeSingleLineText(active.title, 200)
+		local barText = formatBarTitle(cleanTitle) .. " · " .. clockStr
+		local overLine = ""
+		if isOverEstimate then
+			local overStr = TimeUtil.formatCompactDuration(liveElapsedMs - estMs)
+			barText = barText .. " (+" .. overStr .. ")"
+			overLine = "\nOver estimate: +" .. overStr
+		end
 
-		barWidget.setGlyph("player-play")
-		barWidget.setText(formatBarTitle(cleanTitle) .. " · " .. clockStr)
+		barWidget.setGlyph(isOverEstimate and "alert-triangle" or "player-play")
+		barWidget.setText(barText)
 		barWidget.setTooltip(
 			cleanTitle
 				.. "\nElapsed: "
 				.. clockStr
+				.. overLine
 				.. "\nToday logged: "
 				.. loggedStr
 				.. " ("

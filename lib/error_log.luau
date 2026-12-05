@@ -142,6 +142,21 @@ function M.push(entries, item, activeToken)
 	return entry
 end
 
+function M.pruneTransientHealthErrors(entries)
+	if type(entries) ~= "table" then
+		return 0
+	end
+	local removed = 0
+	for i = #entries, 1, -1 do
+		local entry = entries[i]
+		if type(entry) == "table" and entry.source == "health" and (tonumber(entry.status) or 0) == 0 then
+			table.remove(entries, i)
+			removed = removed + 1
+		end
+	end
+	return removed
+end
+
 function M.formatEntryLine(entry, activeToken)
 	if type(entry) ~= "table" then
 		return ""

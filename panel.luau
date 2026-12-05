@@ -31,6 +31,20 @@ local inputResetRev = 0
 local lastQuickAddSuccessSeq = 0
 local cmdSeq = os.time() * 1000
 
+local SORT_MODES = { "default", "overdue", "shortest", "longest", "alpha" }
+local SORT_LABELS = {
+	default = "Default",
+	overdue = "Overdue",
+	shortest = "Shortest",
+	longest = "Longest",
+	alpha = "A–Z",
+}
+
+local function getCurrentSortMode()
+	local raw = (type(snapshot) == "table" and type(snapshot.sortMode) == "string") and snapshot.sortMode or "default"
+	return SORT_LABELS[raw] and raw or "default"
+end
+
 local function sendCommand(payload)
 	cmdSeq = cmdSeq + 1
 	payload.sender = "panel"
@@ -92,6 +106,16 @@ local function buildPreviewPill(key, glyphName, text, bgColor, fgColor)
 	}, pillChildren)
 end
 
+local function getNowMs()
+	if type(noctalia) == "table" and type(noctalia.nowMs) == "function" then
+		local ok, val = pcall(noctalia.nowMs)
+		if ok and type(val) == "number" and val > 0 and val == val then
+			return val
+		end
+	end
+	return os.time() * 1000
+end
+
 local function buildQuickAddPreview(colors)
 	if TimeUtil.trim(quickAddDraft) == "" then
 		return nil
@@ -100,7 +124,7 @@ local function buildQuickAddPreview(colors)
 			and snapshot.todayDate
 		or TimeUtil.getTodayDateString()
 	local availableTags = (type(snapshot) == "table" and type(snapshot.tags) == "table") and snapshot.tags or {}
-	local parsed = QuickAdd.parse(quickAddDraft, availableTags, todayStr)
+	local parsed = QuickAdd.parse(quickAddDraft, availableTags, todayStr, getNowMs())
 	if not parsed or not parsed.ok or type(parsed.taskPayload) ~= "table" then
 		return nil
 	end
@@ -123,6 +147,19 @@ local function buildQuickAddPreview(colors)
 		table.insert(
 			pills,
 			buildPreviewPill("preview-due", "calendar", "@" .. payload.dueDay, colors.surfaceHigh, colors.onSurface)
+		)
+	end
+	if parsed.hasExplicitTime and type(payload.dueWithTime) == "number" and payload.dueWithTime > 0 then
+		local timeStr = os.date("%H:%M", math.floor(payload.dueWithTime / 1000))
+		table.insert(
+			pills,
+			buildPreviewPill(
+				"preview-time",
+				"bell",
+				"@" .. timeStr,
+				colors.primaryContainer,
+				colors.onPrimaryContainer
+			)
 		)
 	end
 	if type(payload.tagIds) == "table" and #payload.tagIds > 0 then
@@ -156,6 +193,43 @@ local function buildQuickAddPreview(colors)
 end
 
 local renderPanel
+
+local function buildQuickAddSuggestions(colors)
+	local suggestions = QuickAdd.getSuggestions(quickAddDraft, getNowMs())
+	if type(suggestions) ~= "table" or #suggestions == 0 then
+		return nil
+	end
+	local rows = {}
+	for idx, item in ipairs(suggestions) do
+		if idx <= 5 then
+			local token = item.token
+			table.insert(rows, ui.button({
+				key = "qa-suggest-" .. tostring(idx),
+				glyph = (item.kind == "estimate") and "clock" or "bell",
+				text = token .. " · " .. tostring(item.label or ""),
+				controlSize = "sm",
+				variant = "ghost",
+				onClick = function()
+					quickAddDraft = QuickAdd.applySuggestion(quickAddDraft, token)
+					inputResetRev = inputResetRev + 1
+					renderPanel()
+				end,
+			}))
+		end
+	end
+	if #rows == 0 then
+		return nil
+	end
+	return ui.column({
+		key = "quick-add-suggestions",
+		gap = 2,
+		padding = 4,
+		radius = 8,
+		fill = colors.surfaceCard,
+		border = colors.outline,
+		borderWidth = 1,
+	}, rows)
+end
 
 local function getErrorLogList()
 	if type(snapshot) == "table" and type(snapshot.errorLog) == "table" then
@@ -227,6 +301,18 @@ end
 
 function onStopTrackingClicked()
 	sendCommand({ action = "stop" })
+end
+
+function onCycleSortMode()
+	local current = getCurrentSortMode()
+	local nextIdx = 1
+	for i, mode in ipairs(SORT_MODES) do
+		if mode == current then
+			nextIdx = (i % #SORT_MODES) + 1
+			break
+		end
+	end
+	sendCommand({ action = "set_sort", mode = SORT_MODES[nextIdx] })
 end
 
 function onSelectToday()
@@ -532,6 +618,10 @@ renderPanel = function()
 				onClick = "onQuickAddSubmit",
 			}),
 		}))
+		local suggestionsNode = buildQuickAddSuggestions(colors)
+		if suggestionsNode ~= nil then
+			table.insert(children, suggestionsNode)
+		end
 		local previewNode = buildQuickAddPreview(colors)
 		if previewNode ~= nil then
 			table.insert(children, previewNode)
@@ -555,6 +645,7 @@ renderPanel = function()
 	local loggedStr = TimeUtil.formatCompactDuration(loggedTotalMs)
 	local remStr = TimeUtil.formatCompactDuration(remainingMs)
 
+	local sortMode = getCurrentSortMode()
 	table.insert(children, ui.row({ justify = "space_between", align = "center", gap = 8 }, {
 		ui.row({ gap = 4, align = "center" }, {
 			ui.button({
@@ -568,6 +659,15 @@ renderPanel = function()
 				controlSize = "sm",
 				variant = (statusTab == "done") and "primary" or "ghost",
 				onClick = "onSelectDone",
+			}),
+			ui.button({
+				key = "sort-mode-toggle",
+				glyph = "arrows-sort",
+				text = SORT_LABELS[sortMode],
+				controlSize = "sm",
+				variant = (sortMode ~= "default") and "primary" or "ghost",
+				tooltip = "Sort tasks (" .. SORT_LABELS[sortMode] .. ")",
+				onClick = "onCycleSortMode",
 			}),
 		}),
 		ui.label({

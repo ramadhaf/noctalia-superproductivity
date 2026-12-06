@@ -1,7 +1,7 @@
 --!nonstrict
--- Declarative [[layer]] Dynamic Island idle reminder pill for Super Productivity.
--- Floats top-center under the bar without stealing keyboard focus, showing queued count
--- and next task title with one-click Start and Dismiss actions over layer_cmd_json.
+-- Declarative [[layer]] Dynamic Island single-task sticky-note pill for Super Productivity.
+-- Floats top-center under the bar without stealing keyboard focus, showing only the top queued
+-- task title with one-click Start, Mark Done, and Dismiss actions over layer_cmd_json.
 -- Uses standard Lua/Luau-compatible syntax for Noctalia's Luau VM and local Lua behavioral tests.
 -- Sources:
 --   https://docs.noctalia.dev/development/plugins/declarative-ui (layer.render, ui.*)
@@ -13,7 +13,7 @@ local UiShared = require("./lib/ui_shared.luau")
 
 local PILL_WIDTH = 420
 local PILL_RADIUS = 24
-local MAX_TITLE_CHARS = 32
+local MAX_TITLE_CHARS = 36
 
 local snapshot = nil
 local cmdSeq = os.time() * 1000
@@ -42,17 +42,13 @@ local function renderPill()
 	local colors = UiShared.themeColors()
 	local today = (type(snapshot) == "table" and type(snapshot.today) == "table") and snapshot.today or {}
 	local queued = type(today.queued) == "table" and today.queued or {}
-	local queuedCount = tonumber(today.queuedCount) or #queued
 	local topTask = type(queued[1]) == "table" and queued[1] or nil
 	local topTaskId = (topTask ~= nil and topTask.id ~= nil) and tostring(topTask.id) or nil
 
-	local pillText = "Idle · " .. tostring(queuedCount) .. " queued"
-	if topTask ~= nil then
-		pillText = pillText .. " · " .. formatNextTitle(topTask.title)
-	end
+	local pillText = (topTask ~= nil) and formatNextTitle(topTask.title) or "No tasks queued"
 
 	local children = {
-		ui.glyph({ name = "clock", size = 15, color = colors.primary }),
+		ui.glyph({ name = "pin", size = 15, color = colors.primary }),
 		ui.label({
 			key = "pill-text",
 			text = pillText,
@@ -74,6 +70,19 @@ local function renderPill()
 				controlSize = "sm",
 				onClick = function()
 					sendCommand({ action = "start", taskId = topTaskId })
+				end,
+			})
+		)
+		table.insert(
+			children,
+			ui.button({
+				key = "pill-done",
+				glyph = "check",
+				tooltip = "Mark done",
+				variant = "ghost",
+				controlSize = "sm",
+				onClick = function()
+					sendCommand({ action = "set_done", taskId = topTaskId, isDone = true })
 				end,
 			})
 		)

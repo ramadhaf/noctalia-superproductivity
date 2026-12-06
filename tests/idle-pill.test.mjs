@@ -34,7 +34,7 @@ test("Dynamic Island Idle Pill contract: idle_pill.luau uses theme colors only a
   );
 });
 
-test("Dynamic Island Idle Pill behavioral: handles nil/empty snapshot_json safely, renders rounded capsule with sanitized & Bearer-redacted next task, and dispatches Start & Dismiss over layer_cmd_json", () => {
+test("Dynamic Island Idle Pill behavioral: handles nil/empty snapshot_json safely, renders single-task sticky-note capsule with pin glyph & sanitized/redacted title, and dispatches Start, Mark Done & Dismiss over layer_cmd_json", () => {
   runNoctaliaLua(`
     local function findNodes(node, predicate, acc)
       acc = acc or {}
@@ -93,23 +93,37 @@ test("Dynamic Island Idle Pill behavioral: handles nil/empty snapshot_json safel
     local innerRow = tree.children[1]
     assert(innerRow.kind == "row", "capsule root child must be a ui.row, got " .. tostring(innerRow.kind))
 
+    local pinGlyphs = findNodes(innerRow, function(n)
+      return n.kind == "glyph" and n.props.name == "pin"
+    end)
+    assert(#pinGlyphs == 1, "expected leading 'pin' glyph for sticky-note feel")
+
     local pillTexts = findNodes(innerRow, function(n)
       return n.kind == "label" and n.props.key == "pill-text"
     end)
     assert(#pillTexts == 1, "expected pill-text label inside inner ui.row")
 
     local allText = findLabelTexts(innerRow)
-    assert(allText:find("Idle · 3 queued · ", 1, true) ~= nil, "expected 'Idle · 3 queued · ' in: " .. allText)
+    assert(allText:find("Idle", 1, true) == nil, "must not show 'Idle' prefix in sticky-note pill: " .. allText)
+    assert(allText:find("queued", 1, true) == nil, "must not show queued count in sticky-note pill: " .. allText)
+    assert(allText:find("Second task", 1, true) == nil and allText:find("Third task", 1, true) == nil, "must only show top 1 task: " .. allText)
+    assert(allText:find("Deploy ", 1, true) == 1, "expected top task title directly in pill-text: " .. allText)
     assert(allText:find("super-secret-tok", 1, true) == nil, "Bearer secret must be redacted: " .. allText)
     assert(allText:find("Bearer [REDACTED]", 1, true) ~= nil, "expected Bearer [REDACTED] in: " .. allText)
     assert(allText:find("\\n", 1, true) == nil and allText:find("\\t", 1, true) == nil, "control chars must be sanitized")
 
-    -- 3. Click Start and Dismiss buttons inside inner row and verify layer_cmd_json payloads & incrementing seq
+    -- 3. Click Start, Mark Done (check), and Dismiss buttons inside inner row and verify layer_cmd_json payloads & incrementing seq
     local startBtns = findNodes(innerRow, function(n)
       return n.kind == "button" and n.props.key == "pill-start" and n.props.text == "Start" and n.props.glyph == "player-play"
     end)
     assert(#startBtns == 1, "expected exactly 1 Start button with text='Start' when a queued task exists")
     assert(type(startBtns[1].props.onClick) == "function", "Start button must have onClick")
+
+    local doneBtns = findNodes(innerRow, function(n)
+      return n.kind == "button" and n.props.key == "pill-done" and n.props.glyph == "check" and n.props.tooltip == "Mark done"
+    end)
+    assert(#doneBtns == 1, "expected exactly 1 Mark done button with glyph='check' when a queued task exists")
+    assert(type(doneBtns[1].props.onClick) == "function", "Mark done button must have onClick")
 
     local dismissBtns = findNodes(innerRow, function(n)
       return n.kind == "button" and n.props.key == "pill-dismiss" and n.props.glyph == "x" and n.props.tooltip == "Dismiss"
@@ -131,24 +145,39 @@ test("Dynamic Island Idle Pill behavioral: handles nil/empty snapshot_json safel
     assert(cmd1.taskId == "task-top-42", "expected taskId == 'task-top-42', got " .. tostring(cmd1.taskId))
     assert(type(cmd1.seq) == "number" and cmd1.seq > 0, "expected positive numeric seq")
 
-    dismissBtns[1].props.onClick()
+    doneBtns[1].props.onClick()
     local rawCmd2 = noctalia.state.get("layer_cmd_json")
-    assert(type(rawCmd2) == "string" and rawCmd2 ~= "", "clicking Dismiss must write layer_cmd_json")
+    assert(type(rawCmd2) == "string" and rawCmd2 ~= "", "clicking Mark done must write layer_cmd_json")
     local cmd2 = noctalia.json.decode(rawCmd2)
-    assert(cmd2.action == "dismiss_idle_pill", "expected action == 'dismiss_idle_pill', got " .. tostring(cmd2.action))
+    assert(cmd2.action == "set_done", "expected action == 'set_done', got " .. tostring(cmd2.action))
+    assert(cmd2.taskId == "task-top-42", "expected taskId == 'task-top-42', got " .. tostring(cmd2.taskId))
+    assert(cmd2.isDone == true, "expected isDone == true, got " .. tostring(cmd2.isDone))
     assert(type(cmd2.seq) == "number" and cmd2.seq > cmd1.seq, "expected incrementing seq")
 
-    -- 4. When queue is empty, Start button is omitted while Dismiss remains available
+    dismissBtns[1].props.onClick()
+    local rawCmd3 = noctalia.state.get("layer_cmd_json")
+    assert(type(rawCmd3) == "string" and rawCmd3 ~= "", "clicking Dismiss must write layer_cmd_json")
+    local cmd3 = noctalia.json.decode(rawCmd3)
+    assert(cmd3.action == "dismiss_idle_pill", "expected action == 'dismiss_idle_pill', got " .. tostring(cmd3.action))
+    assert(type(cmd3.seq) == "number" and cmd3.seq > cmd2.seq, "expected incrementing seq")
+
+    -- 4. When queue is empty, Start & Mark done buttons are omitted while Dismiss remains available
     local emptySnap = {
       connected = true,
       today = { queuedCount = 0, queued = {} },
     }
     noctalia.state.set("snapshot_json", noctalia.json.encode(emptySnap))
     local emptyTree = _G._test_host.layer.lastTree
+    local emptyText = findLabelTexts(emptyTree)
+    assert(emptyText:find("No tasks queued", 1, true) ~= nil, "expected 'No tasks queued' when queue is empty, got: " .. emptyText)
     local emptyStartBtns = findNodes(emptyTree, function(n)
       return n.kind == "button" and (n.props.key == "pill-start" or n.props.text == "Start" or n.props.glyph == "player-play")
     end)
     assert(#emptyStartBtns == 0, "Start button must be omitted when no queued task exists")
+    local emptyDoneBtns = findNodes(emptyTree, function(n)
+      return n.kind == "button" and (n.props.key == "pill-done" or n.props.glyph == "check")
+    end)
+    assert(#emptyDoneBtns == 0, "Mark done button must be omitted when no queued task exists")
     local emptyDismissBtns = findNodes(emptyTree, function(n)
       return n.kind == "button" and n.props.key == "pill-dismiss" and n.props.glyph == "x"
     end)

@@ -2098,6 +2098,88 @@ test("Workday Alerts (Task 4 — Service): controls Dynamic Island idle_pill lay
   `);
 });
 
+test("Sticky-Note Idle Pill (Service): layer set_done hides idle_pill immediately and respects repeat cooldown while panel set_done leaves pill open if tasks remain", () => {
+  runNoctaliaLua(`
+    local todayStr = os.date("%Y-%m-%d")
+    local baseMs = 1700000000000
+    _test_host.nowMs = baseMs
+    _test_host.config.api_url = "http://127.0.0.1:3876"
+    _test_host.config.api_token = "tok-pill-done"
+    _test_host.config.idle_alert_min = 15
+    _test_host.config.idle_alert_repeat_min = 30
+
+    local patched = {}
+    local tasks = {
+      { id = "t1", title = "Quick unestimated task", dueDay = todayStr, isDone = false },
+      { id = "t2", title = "Second task", dueDay = todayStr, isDone = false },
+      { id = "t3", title = "Third task", dueDay = todayStr, isDone = false },
+    }
+
+    _test_host.httpHandler = function(req)
+      if req.url:find("/health", 1, true) then
+        return { ok = true, status = 200, body = '{"ok":true}' }
+      elseif req.url:find("/task-control/current", 1, true) then
+        return { ok = true, status = 200, body = "null" }
+      elseif req.method == "PATCH" and req.url:find("/tasks/", 1, true) then
+        local taskId = req.url:match("/tasks/([^/?]+)")
+        local body = noctalia.json.decode(req.body or "{}")
+        table.insert(patched, { taskId = taskId, isDone = body.isDone })
+        for _, t in ipairs(tasks) do
+          if t.id == taskId then
+            t.isDone = body.isDone == true
+          end
+        end
+        return { ok = true, status = 200, body = '{"ok":true}' }
+      elseif req.url:find("/tasks", 1, true) then
+        return { ok = true, status = 200, body = noctalia.json.encode(tasks) }
+      elseif req.url:find("/tags", 1, true) then
+        return { ok = true, status = 200, body = "[]" }
+      end
+      return { ok = true, status = 200, body = "{}" }
+    end
+
+    assert(loadfile(arg[1] .. "/service.luau"))()
+
+    -- Advance 15m idle -> pill pops up
+    _test_host.nowMs = baseMs + 15 * 60000
+    update()
+    assert(#_test_host.layerCalls.shown == 1, "expected idle_pill shown at 15m")
+
+    -- Click Mark Done from the pill (layer_cmd_json) -> hides pill immediately and patches t1 done
+    noctalia.state.set("layer_cmd_json", noctalia.json.encode({
+      sender = "layer",
+      seq = 1,
+      action = "set_done",
+      taskId = "t1",
+      isDone = true,
+    }))
+    assert(#patched == 1 and patched[1].taskId == "t1" and patched[1].isDone == true, "expected PATCH /tasks/t1 isDone=true")
+    assert(#_test_host.layerCalls.hidden == 1 and _test_host.layerCalls.hidden[1] == "idle_pill", "layer set_done must hide idle_pill immediately")
+    assert(#_test_host.layerCalls.shown == 1, "follow-up poll after layer set_done must not immediately re-show pill while t2/t3 remain")
+
+    -- Within 30m cooldown -> stays hidden
+    _test_host.nowMs = baseMs + 25 * 60000
+    update()
+    assert(#_test_host.layerCalls.shown == 1, "must respect repeat cooldown after layer set_done")
+
+    -- After 30m cooldown -> shows pill again
+    _test_host.nowMs = baseMs + 45 * 60000
+    update()
+    assert(#_test_host.layerCalls.shown == 2, "must re-show pill after repeat cooldown")
+
+    -- Completing t2 from panel_cmd_json while t3 remains queued must NOT hide the visible pill
+    noctalia.state.set("panel_cmd_json", noctalia.json.encode({
+      sender = "panel",
+      seq = 1,
+      action = "set_done",
+      taskId = "t2",
+      isDone = true,
+    }))
+    assert(#patched == 2 and patched[2].taskId == "t2" and patched[2].isDone == true, "expected PATCH /tasks/t2 isDone=true")
+    assert(#_test_host.layerCalls.hidden == 1, "panel set_done must not hide idle_pill when queued tasks remain")
+  `);
+});
+
 test("Quick-Add Time (Task 5 — Service): passes nowMs to QuickAdd.parse for dueWithTime and fires one-shot due-time reminder toasts with redaction", () => {
   runNoctaliaLua(`
     local baseMs = 1700000000000

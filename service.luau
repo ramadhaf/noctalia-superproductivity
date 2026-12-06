@@ -713,6 +713,9 @@ local function handleCommand(cmd, defaultSender)
 	elseif cmd.action == "stop" then
 		Api.stopTracking(apiUrl, state.token, onMutationDone)
 	elseif cmd.action == "set_done" and cmd.taskId then
+		if sender == "layer" then
+			hideIdlePill()
+		end
 		Api.setTaskDone(apiUrl, state.token, tostring(cmd.taskId), cmd.isDone == true, activeId, onMutationDone)
 	elseif cmd.action == "defer" and cmd.taskId and type(cmd.dueDay) == "string" then
 		Api.deferTask(apiUrl, state.token, tostring(cmd.taskId), cmd.dueDay, activeId, onMutationDone)

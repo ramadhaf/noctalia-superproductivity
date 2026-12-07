@@ -1,32 +1,38 @@
-# Plan: Single-Task Sticky-Note Idle Pill
+# Implementation Plan: Scheduled-Alert Notification Pill
 
-Source spec: `spec/SPEC-idle-pill-sticky-note.md`
+Source spec: `spec/SPEC-scheduled-alert-pill.md`
 
 ## Overview
-Convert the Dynamic Island idle pill (`idle_pill.luau`) from a multi-task count readout (`"Idle · N queued · <task>"`) into a focused 1-task sticky note (`<pin> <task title> [Start] [check] [×]`), and teach `service.luau` to hide the pill immediately when a task is marked done from the layer.
+Repurpose `idle_pill` so it acts strictly as a scheduled task-reminder notification driven by `dueWithTime` alerts instead of idle timers, replacing `noctalia.notify` due-time toasts and removing unused idle-alert settings.
 
-## Task Breakdown
+## Tasks
 
-### Task 1: Single-task sticky-note UI & `pill-done` action in `idle_pill.luau`
-- **Scope:** Small (2 files: `idle_pill.luau`, `tests/idle-pill.test.mjs`)
-- **TDD approach:**
-  1. **RED:** Update `tests/idle-pill.test.mjs` to assert:
-     - Leading glyph is `pin` (not `clock`).
-     - `pill-text` shows only the sanitized & Bearer-redacted top task title (no `"Idle"`, no `"queued"` count, no second/third task titles).
-     - `pill-done` button (`glyph = "check"`, `tooltip = "Mark done"`) exists alongside `pill-start` and `pill-dismiss` when a queued task exists, and clicking it writes `{ sender = "layer", seq, action = "set_done", taskId, isDone = true }` to `layer_cmd_json`.
-     - Empty queue renders `"No tasks queued"` and omits both `pill-start` and `pill-done` while retaining `pill-dismiss`.
-  2. **GREEN:** Update `idle_pill.luau` to match the spec (`pin` glyph, `MAX_TITLE_CHARS = 36`, single-task title / `"No tasks queued"`, `pill-done` button).
-  3. **REFACTOR:** Keep helpers minimal and readable; verify `node --test tests/idle-pill.test.mjs`.
+### Task 1: Render `snapshot.pillAlert` in `idle_pill.luau`
+- **Scope:** Small (`idle_pill.luau`, `tests/idle-pill.test.mjs`)
+- **Verification:** `node --test tests/idle-pill.test.mjs`
+- **Steps (TDD):**
+  1. **RED:** Update `tests/idle-pill.test.mjs` UI tests to verify `idle_pill.luau` renders `snapshot.pillAlert` with leading `"bell"` glyph, sanitized/redacted title + optional `scheduledTime` prefix, `pill-start`/`pill-done`/`pill-dismiss` targeting `pillAlert.id`, omits `pill-start`/`pill-done` when `pillAlert` is nil (`"No active reminder"`) or has no `id`, and handles nil/empty `snapshot_json` safely. Confirm failure.
+  2. **GREEN:** Update `idle_pill.luau` to render from `snapshot.pillAlert` with `"bell"` glyph, defense-in-depth sanitization/redaction, and conditional action buttons. Confirm tests pass.
+  3. **REFACTOR:** Clean up unused imports (`DayView`, `TimeUtil.nowMs` if unused) and re-run `node --test tests/idle-pill.test.mjs`.
 
-### Task 2: Hide `idle_pill` on layer `set_done` in `service.luau` & finalize spec
-- **Scope:** Small (3 files: `service.luau`, `tests/noctalia-plugin.test.mjs`, `spec/SPEC-idle-pill-sticky-note.md`)
-- **TDD approach:**
-  1. **RED:** Add behavioral test assertions in `tests/noctalia-plugin.test.mjs` verifying that sending `{ sender = "layer", seq, action = "set_done", taskId, isDone = true }` over `layer_cmd_json` hides `idle_pill` immediately, sends `PATCH /tasks/<id>` with `isDone = true`, and does not re-show the pill on the immediate follow-up poll even when other queued tasks remain. Also verify `panel`-originated `set_done` does not unexpectedly hide a visible pill when other tasks remain queued.
-  2. **GREEN:** In `service.luau`, call `hideIdlePill()` inside the `cmd.action == "set_done" and cmd.taskId` branch when `sender == "layer"`.
-  3. **REFACTOR & CLOSE:** Mark `spec/SPEC-idle-pill-sticky-note.md` as `Status: implemented` and verify full `node --test` + `noctalia plugins lint .`.
+### Task 2: Replace idle alerts & due toasts with scheduled-alert pill in `service.luau` and manifest
+- **Scope:** Medium (`service.luau`, `plugin.toml`, `translations/en.json`, `tests/noctalia-plugin.test.mjs`, `tests/idle-pill.test.mjs`)
+- **Verification:** `node --test`
+- **Steps (TDD):**
+  1. **RED:** Update service alert tests in `tests/noctalia-plugin.test.mjs` and `tests/idle-pill.test.mjs` to assert:
+     - Being idle with queued tasks never shows `idle_pill` and never calls `noctalia.notify`.
+     - When a non-done, non-active task's `dueWithTime` hits (within 5m window), `service.luau` publishes `snapshot.pillAlert` (sanitized/redacted title + `scheduledTime`) and shows `idle_pill` without calling `noctalia.notify`—even when another task is actively running, and even on fingerprint-skipped polls.
+     - One-shot deduplication prevents re-firing the same `taskId:dueWithTime`; stale (>5m), done, future, non-finite, and active tasks do not fire.
+     - Pill stays visible across polls until `dismiss_idle_pill`, layer `start`/`set_done`, matching-task `start`/`set_done`/`delete` from panel or external SP poll, `onConfigChanged`, or going offline.
+     - `test_idle_pill` / IPC `test_pill` populates a preview `pillAlert` and shows `idle_pill`.
+     - Confirm tests fail against current code.
+  2. **GREEN:** Remove `evaluateIdleAlert` / `getIdleAlertConfig` / idle state fields from `service.luau`, remove `idle_alert_min` & `idle_alert_repeat_min` from `plugin.toml` and `translations/en.json`, and wire `evaluateDueTimeAlerts` + `state.pillAlertTask` + snapshot fingerprint + command handlers in `service.luau`.
+  3. **REFACTOR:** Review `service.luau` for clarity and ensure `node --test` (including `noctalia plugins lint .`) passes cleanly.
 
-## Verification Gates
-- `node --test` (all unit, contract, behavioral, and `noctalia plugins lint .` tests pass)
-- 5-axis code review + mutation check
-- Atomic local git commits (no `git push`)
-- Live Noctalia reload (`noctalia msg config-reload`)
+### Task 3: Update documentation and close spec
+- **Scope:** Small (`README.md`, `spec/SPEC-scheduled-alert-pill.md`)
+- **Verification:** `node --test`
+- **Steps:**
+  1. Update `README.md` descriptions of `service.luau` and `idle_pill.luau` (and glyph list) to reflect scheduled-alert pill behavior.
+  2. Mark `spec/SPEC-scheduled-alert-pill.md` `Status: implemented`.
+  3. Run full `node --test` + `noctalia plugins lint .`.

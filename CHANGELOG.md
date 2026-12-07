@@ -4,6 +4,20 @@ All notable changes to the **Super Productivity Noctalia v5 Plugin** (`superprod
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.0] - 2026-12-07
+
+### Changed
+- **Scheduled-Alert Notification Pill (`service.luau`, `idle_pill.luau`):** Breaking behavior change — the floating top-center pill (`idle_pill`) no longer pops up on an idle timer. It now fires **only** when a non-done, non-active task's scheduled `dueWithTime` (`@HH:MM` / `@+<duration>`) arrives, replacing plain `noctalia.notify` due-time toasts with a silent, standalone notification capsule (`bell` glyph + `HH:MM · <title>`) that stays visible until acted on, dismissed, completed/started/deleted/rescheduled externally, or offline.
+- **30-Minute Catch-Up Window (`service.luau`):** Widened the one-shot missed-alert trigger window from 5 minutes to 30 minutes so waking from a short sleep still surfaces recently missed reminders without flooding older tasks.
+
+### Added
+- **FIFO Alert Queue & `+N` Badge (`service.luau`, `idle_pill.luau`):** Simultaneous or back-to-back scheduled tasks now queue in FIFO order (earliest `dueWithTime` first, bounded to 25) with a `+N` indicator; acting on or dismissing the front alert immediately advances to the next waiting reminder without losing alerts.
+- **10-Minute Snooze (`service.luau`, `idle_pill.luau`):** Added a compact **Snooze 10m** (`alarm-snooze`) button on the pill that hides the current alert (or advances the queue) and re-surfaces it 10 minutes later in-memory, auto-canceling silently if the task is started, completed, deleted, or rescheduled before waking.
+- **Reschedule Auto-Dismiss (`service.luau`):** Automatically hides (or advances past) an open reminder pill if the task's `dueWithTime` is cleared or changed in Super Productivity.
+
+### Removed
+- **Idle-Timer Reminder Settings (`plugin.toml`, `translations/en.json`, `service.luau`):** Removed `idle_alert_min` and `idle_alert_repeat_min` settings and idle-timer alert tracking. *Migration:* reload Noctalia's configuration after upgrading so the removed settings drop from Settings → Plugins.
+
 ## [1.5.0] - 2026-12-07
 
 ### Added

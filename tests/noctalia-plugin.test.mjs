@@ -1973,23 +1973,26 @@ test("Workday Alerts (Task 3 — Widget): shows quiet over-estimate bar text and
   `);
 });
 
-test("Workday Alerts (Task 4 — Service): controls Dynamic Island idle_pill layer via noctalia.layer.show/hide, handles layer_cmd_json dismiss/start, and never calls noctalia.notify for idle", () => {
+test("Scheduled Alert Pill (Service): never fires on idle, shows idle_pill on dueWithTime, and hides on dismiss/start/external completion/offline/config change", () => {
   runNoctaliaLua(`
     local todayStr = os.date("%Y-%m-%d")
     local baseMs = 1700000000000
+    local due1Ms = baseMs + 60 * 60000
+    local due2Ms = baseMs + 90 * 60000
+    local due3Ms = baseMs + 120 * 60000
     _test_host.nowMs = baseMs
     _test_host.config.api_url = "http://127.0.0.1:3876"
-    _test_host.config.api_token = "tok-idle"
-    _test_host.config.idle_alert_min = 15
-    _test_host.config.idle_alert_repeat_min = 30
+    _test_host.config.api_token = "tok-sched"
 
     local healthy = true
     local currentBody = "null"
     local startedTaskIds = {}
-    local tasksBody = noctalia.json.encode({
-      { id = "t1", title = "Write spec\\nline2", dueDay = todayStr, timeEstimate = 1800000 },
-      { id = "t2", title = "Review PR", dueDay = todayStr, timeEstimate = 900000 },
-    })
+    local tasks = {
+      { id = "t-unsched", title = "Unscheduled task", dueDay = todayStr, timeEstimate = 1800000, isDone = false },
+      { id = "t1", title = "Standup\\nline2", dueDay = todayStr, dueWithTime = due1Ms, isDone = false },
+      { id = "t2", title = "Review PR", dueDay = todayStr, dueWithTime = due2Ms, isDone = false },
+      { id = "t3", title = "Deploy prod", dueDay = todayStr, dueWithTime = due3Ms, isDone = false },
+    }
 
     _test_host.httpHandler = function(req)
       if req.url:find("/health", 1, true) then
@@ -2004,7 +2007,7 @@ test("Workday Alerts (Task 4 — Service): controls Dynamic Island idle_pill lay
       elseif req.url:find("/task-control/current", 1, true) then
         return { ok = true, status = 200, body = currentBody }
       elseif req.url:find("/tasks", 1, true) then
-        return { ok = true, status = 200, body = tasksBody }
+        return { ok = true, status = 200, body = noctalia.json.encode(tasks) }
       elseif req.url:find("/tags", 1, true) then
         return { ok = true, status = 200, body = "[]" }
       end
@@ -2012,107 +2015,92 @@ test("Workday Alerts (Task 4 — Service): controls Dynamic Island idle_pill lay
     end
 
     assert(loadfile(arg[1] .. "/service.luau"))()
-    assert(#_test_host.layerCalls.shown == 0, "must not show idle_pill immediately on startup")
-    assert(#_test_host.notifyCalls == 0, "must never call noctalia.notify for idle alerts")
+    assert(#_test_host.layerCalls.shown == 0, "must not show idle_pill on startup")
+    assert(#_test_host.notifyCalls == 0, "must not call noctalia.notify")
 
-    -- 14 minutes idle: still below 15m threshold
-    _test_host.nowMs = baseMs + 14 * 60000
-    update()
-    assert(#_test_host.layerCalls.shown == 0, "must not show idle_pill before 15m idle threshold")
-
-    -- 15 minutes idle: shows idle_pill layer once (and zero notify calls)
-    _test_host.nowMs = baseMs + 15 * 60000
-    update()
-    assert(#_test_host.layerCalls.shown == 1, "must show idle_pill at 15m, got: " .. tostring(#_test_host.layerCalls.shown))
-    assert(_test_host.layerCalls.shown[1] == "idle_pill", "expected layer id 'idle_pill', got: " .. tostring(_test_host.layerCalls.shown[1]))
-    assert(#_test_host.notifyCalls == 0, "must never call noctalia.notify for idle alerts")
-
-    -- Dismiss via layer_cmd_json hides pill immediately and preserves cooldown
-    noctalia.state.set("layer_cmd_json", noctalia.json.encode({ sender = "layer", seq = 1, action = "dismiss_idle_pill" }))
-    assert(#_test_host.layerCalls.hidden == 1 and _test_host.layerCalls.hidden[1] == "idle_pill", "dismiss_idle_pill must hide idle_pill")
-
-    -- 10 minutes later (within 30m repeat cooldown): must NOT re-show
-    _test_host.nowMs = baseMs + 25 * 60000
-    update()
-    assert(#_test_host.layerCalls.shown == 1, "must respect 30m repeat cooldown after dismiss")
-
-    -- 30 minutes after first alert: shows second time
+    -- 45 minutes idle with unscheduled task: still 0 popups
     _test_host.nowMs = baseMs + 45 * 60000
     update()
-    assert(#_test_host.layerCalls.shown == 2, "must repeat after 30m cooldown")
+    assert(#_test_host.layerCalls.shown == 0, "must never show idle_pill from being idle")
 
-    -- Starting a task via layer_cmd_json invokes Api.startTask AND hides pill immediately
-    noctalia.state.set("layer_cmd_json", noctalia.json.encode({ sender = "layer", seq = 2, action = "start", taskId = "t1" }))
-    assert(#startedTaskIds == 1 and startedTaskIds[1] == "t1", "layer_cmd_json start must call Api.startTask for t1")
-    assert(#_test_host.layerCalls.hidden == 2 and _test_host.layerCalls.hidden[2] == "idle_pill", "starting task must hide idle_pill immediately")
-
-    -- Show again after active task stops + 15m idle
-    currentBody = noctalia.json.encode({ id = "t1", title = "Write spec", timeSpent = 0, timeEstimate = 1800000 })
-    _test_host.nowMs = baseMs + 60 * 60000
+    -- t1 reaches dueWithTime: shows idle_pill once with pillAlert
+    _test_host.nowMs = due1Ms
     update()
-    _test_host.nowMs = baseMs + 120 * 60000
-    update()
-    assert(#_test_host.layerCalls.shown == 2, "must never show idle_pill while a task is active")
+    assert(#_test_host.layerCalls.shown == 1 and _test_host.layerCalls.shown[1] == "idle_pill", "must show idle_pill when t1 is due")
+    assert(#_test_host.notifyCalls == 0, "must not call noctalia.notify for due-time alert")
+    local snap1 = noctalia.json.decode(noctalia.state.get("snapshot_json"))
+    assert(snap1.pillAlert ~= nil and snap1.pillAlert.id == "t1", "snapshot.pillAlert must target t1")
 
-    -- Task stops -> idle timer restarts from scratch
+    -- Stays open across subsequent polls without re-firing
+    _test_host.nowMs = due1Ms + 60000
+    update()
+    assert(#_test_host.layerCalls.shown == 1 and #_test_host.layerCalls.hidden == 0, "pill must stay open until dismissed/acted on")
+
+    -- Dismiss via layer_cmd_json hides pill immediately and clears pillAlert
+    noctalia.state.set("layer_cmd_json", noctalia.json.encode({ sender = "layer", seq = 1, action = "dismiss_idle_pill" }))
+    assert(#_test_host.layerCalls.hidden == 1 and _test_host.layerCalls.hidden[1] == "idle_pill", "dismiss_idle_pill must hide idle_pill")
+    local snapAfterDismiss = noctalia.json.decode(noctalia.state.get("snapshot_json"))
+    assert(snapAfterDismiss.pillAlert == nil, "dismiss_idle_pill must clear snapshot.pillAlert")
+
+    -- t2 reaches dueWithTime while t-unsched is active -> still pops up!
+    currentBody = noctalia.json.encode({ id = "t-unsched", title = "Unscheduled task", timeSpent = 0 })
+    _test_host.nowMs = due2Ms
+    update()
+    assert(#_test_host.layerCalls.shown == 2, "scheduled task must pop up even when another task is active")
+
+    -- Starting t2 via layer_cmd_json invokes Api.startTask AND hides pill immediately
+    noctalia.state.set("layer_cmd_json", noctalia.json.encode({ sender = "layer", seq = 2, action = "start", taskId = "t2" }))
+    assert(#startedTaskIds == 1 and startedTaskIds[1] == "t2", "layer_cmd_json start must call Api.startTask for t2")
+    assert(#_test_host.layerCalls.hidden == 2, "starting task from pill must hide idle_pill immediately")
+
+    -- t3 reaches dueWithTime -> shows pill; going offline hides visible pill
     currentBody = "null"
-    _test_host.nowMs = baseMs + 121 * 60000
+    _test_host.nowMs = due3Ms
     update()
-    _test_host.nowMs = baseMs + 135 * 60000
-    update()
-    assert(#_test_host.layerCalls.shown == 2, "must wait full 15m again after stopping active task")
+    assert(#_test_host.layerCalls.shown == 3, "must show idle_pill for t3")
 
-    _test_host.nowMs = baseMs + 136 * 60000
-    update()
-    assert(#_test_host.layerCalls.shown == 3, "must show idle_pill again 15m after stopping active task")
-
-    -- Going offline hides visible pill
     healthy = false
-    _test_host.nowMs = baseMs + 137 * 60000
+    _test_host.nowMs = due3Ms + 30000
     update()
     assert(#_test_host.layerCalls.hidden == 3, "going offline must hide visible idle_pill")
 
-    -- Back online, show pill, then onConfigChanged with idle_alert_min = 0 hides pill & disables alerts
+    -- External completion or starting of alerted task auto-hides pill
     healthy = true
-    _test_host.nowMs = baseMs + 140 * 60000
+    local due4Ms = baseMs + 150 * 60000
+    table.insert(tasks, { id = "t4", title = "Ship release", dueDay = todayStr, dueWithTime = due4Ms, isDone = false })
+    _test_host.nowMs = due4Ms
     update()
-    _test_host.nowMs = baseMs + 155 * 60000
+    assert(#_test_host.layerCalls.shown == 4, "must show idle_pill for t4")
+    tasks[5].isDone = true
+    _test_host.nowMs = due4Ms + 10000
     update()
-    assert(#_test_host.layerCalls.shown == 4, "must show idle_pill after reconnecting and waiting 15m")
+    assert(#_test_host.layerCalls.hidden == 4, "completing alerted task externally must auto-hide idle_pill")
 
-    _test_host.config.idle_alert_min = 0
-    onConfigChanged()
-    assert(#_test_host.layerCalls.hidden == 4, "onConfigChanged must hide visible idle_pill")
-    _test_host.nowMs = baseMs + 200 * 60000
+    -- onConfigChanged hides visible pill
+    local due5Ms = baseMs + 180 * 60000
+    table.insert(tasks, { id = "t5", title = "Config test", dueDay = todayStr, dueWithTime = due5Ms, isDone = false })
+    _test_host.nowMs = due5Ms
     update()
-    assert(#_test_host.layerCalls.shown == 4, "idle_alert_min = 0 must disable idle pill")
-
-    -- Empty Today queue never shows idle pill
-    _test_host.config.idle_alert_min = 5
-    tasksBody = "[]"
+    assert(#_test_host.layerCalls.shown == 5, "must show idle_pill for t5")
     onConfigChanged()
-    _test_host.nowMs = baseMs + 220 * 60000
-    update()
-    assert(#_test_host.layerCalls.shown == 4, "empty Today queue must not show idle_pill")
-    assert(#_test_host.notifyCalls == 0, "idle reminders must never call noctalia.notify")
+    assert(#_test_host.layerCalls.hidden == 5, "onConfigChanged must hide visible idle_pill")
+    assert(#_test_host.notifyCalls == 0, "scheduled alerts must never call noctalia.notify")
   `);
 });
 
-test("Sticky-Note Idle Pill (Service): layer set_done hides idle_pill immediately and respects repeat cooldown while panel set_done leaves pill open if tasks remain", () => {
+test("Scheduled Alert Pill (Service): layer set_done hides idle_pill immediately while unrelated panel set_done leaves pill open", () => {
   runNoctaliaLua(`
     local todayStr = os.date("%Y-%m-%d")
     local baseMs = 1700000000000
+    local dueMs = baseMs + 5 * 60000
     _test_host.nowMs = baseMs
     _test_host.config.api_url = "http://127.0.0.1:3876"
     _test_host.config.api_token = "tok-pill-done"
-    _test_host.config.idle_alert_min = 15
-    _test_host.config.idle_alert_repeat_min = 30
 
     local patched = {}
     local tasks = {
-      { id = "t1", title = "Quick unestimated task", dueDay = todayStr, isDone = false },
-      { id = "t2", title = "Second task", dueDay = todayStr, isDone = false },
-      { id = "t3", title = "Third task", dueDay = todayStr, isDone = false },
+      { id = "t1", title = "Scheduled task", dueDay = todayStr, dueWithTime = dueMs, isDone = false },
+      { id = "t2", title = "Other task", dueDay = todayStr, isDone = false },
     }
 
     _test_host.httpHandler = function(req)
@@ -2140,34 +2128,12 @@ test("Sticky-Note Idle Pill (Service): layer set_done hides idle_pill immediatel
 
     assert(loadfile(arg[1] .. "/service.luau"))()
 
-    -- Advance 15m idle -> pill pops up
-    _test_host.nowMs = baseMs + 15 * 60000
+    -- Advance to dueMs -> pill pops up for t1
+    _test_host.nowMs = dueMs
     update()
-    assert(#_test_host.layerCalls.shown == 1, "expected idle_pill shown at 15m")
+    assert(#_test_host.layerCalls.shown == 1, "expected idle_pill shown at dueMs")
 
-    -- Click Mark Done from the pill (layer_cmd_json) -> hides pill immediately and patches t1 done
-    noctalia.state.set("layer_cmd_json", noctalia.json.encode({
-      sender = "layer",
-      seq = 1,
-      action = "set_done",
-      taskId = "t1",
-      isDone = true,
-    }))
-    assert(#patched == 1 and patched[1].taskId == "t1" and patched[1].isDone == true, "expected PATCH /tasks/t1 isDone=true")
-    assert(#_test_host.layerCalls.hidden == 1 and _test_host.layerCalls.hidden[1] == "idle_pill", "layer set_done must hide idle_pill immediately")
-    assert(#_test_host.layerCalls.shown == 1, "follow-up poll after layer set_done must not immediately re-show pill while t2/t3 remain")
-
-    -- Within 30m cooldown -> stays hidden
-    _test_host.nowMs = baseMs + 25 * 60000
-    update()
-    assert(#_test_host.layerCalls.shown == 1, "must respect repeat cooldown after layer set_done")
-
-    -- After 30m cooldown -> shows pill again
-    _test_host.nowMs = baseMs + 45 * 60000
-    update()
-    assert(#_test_host.layerCalls.shown == 2, "must re-show pill after repeat cooldown")
-
-    -- Completing t2 from panel_cmd_json while t3 remains queued must NOT hide the visible pill
+    -- Completing unrelated t2 from panel_cmd_json must NOT hide the visible pill for t1
     noctalia.state.set("panel_cmd_json", noctalia.json.encode({
       sender = "panel",
       seq = 1,
@@ -2175,12 +2141,24 @@ test("Sticky-Note Idle Pill (Service): layer set_done hides idle_pill immediatel
       taskId = "t2",
       isDone = true,
     }))
-    assert(#patched == 2 and patched[2].taskId == "t2" and patched[2].isDone == true, "expected PATCH /tasks/t2 isDone=true")
-    assert(#_test_host.layerCalls.hidden == 1, "panel set_done must not hide idle_pill when queued tasks remain")
+    assert(#patched == 1 and patched[1].taskId == "t2" and patched[1].isDone == true, "expected PATCH /tasks/t2 isDone=true")
+    assert(#_test_host.layerCalls.hidden == 0, "panel set_done on unrelated task must not hide idle_pill")
+
+    -- Click Mark Done from the pill (layer_cmd_json) for t1 -> hides pill immediately and patches t1 done
+    noctalia.state.set("layer_cmd_json", noctalia.json.encode({
+      sender = "layer",
+      seq = 1,
+      action = "set_done",
+      taskId = "t1",
+      isDone = true,
+    }))
+    assert(#patched == 2 and patched[2].taskId == "t1" and patched[2].isDone == true, "expected PATCH /tasks/t1 isDone=true")
+    assert(#_test_host.layerCalls.hidden == 1 and _test_host.layerCalls.hidden[1] == "idle_pill", "layer set_done must hide idle_pill immediately")
+    assert(#_test_host.layerCalls.shown == 1, "follow-up poll after layer set_done must not re-show pill")
   `);
 });
 
-test("Quick-Add Time (Task 5 — Service): passes nowMs to QuickAdd.parse for dueWithTime and fires one-shot due-time reminder toasts with redaction", () => {
+test("Quick-Add Time (Task 5 — Service): passes nowMs to QuickAdd.parse for dueWithTime and fires one-shot due-time pill alerts with redaction", () => {
   runNoctaliaLua(`
     local baseMs = 1700000000000
     local dueAtMs = baseMs + 60000
@@ -2188,7 +2166,6 @@ test("Quick-Add Time (Task 5 — Service): passes nowMs to QuickAdd.parse for du
     _test_host.nowMs = baseMs
     _test_host.config.api_url = "http://127.0.0.1:3876"
     _test_host.config.api_token = "tok-due-secret"
-    _test_host.config.idle_alert_min = 0
 
     local healthy = true
     local createdPayloads = {}
@@ -2216,8 +2193,9 @@ test("Quick-Add Time (Task 5 — Service): passes nowMs to QuickAdd.parse for du
     end
 
     assert(loadfile(arg[1] .. "/service.luau"))()
-    -- At baseMs: t-due is 1m in the future, t-stale is 6m past (>5m window), t-done is done -> 0 notifications
-    assert(#_test_host.notifyCalls == 0, "must not fire before dueWithTime or for stale/done tasks, got: " .. tostring(#_test_host.notifyCalls))
+    -- At baseMs: t-due is 1m in the future, t-stale is 6m past (>5m window), t-done is done -> 0 pills, 0 notifications
+    assert(#_test_host.layerCalls.shown == 0, "must not fire before dueWithTime or for stale/done tasks, got: " .. tostring(#_test_host.layerCalls.shown))
+    assert(#_test_host.notifyCalls == 0, "must never fire noctalia.notify for due alerts")
 
     -- Quick-add with relative @+30m passes getNowMs() and sends dueWithTime in POST /tasks
     noctalia.state.set("panel_cmd_json", noctalia.json.encode({
@@ -2231,21 +2209,22 @@ test("Quick-Add Time (Task 5 — Service): passes nowMs to QuickAdd.parse for du
     local expectedDue = math.floor(((baseMs + 30 * 60000) + 30000) / 60000) * 60000
     assert(createdPayloads[1].dueWithTime == expectedDue, "expected dueWithTime=" .. tostring(expectedDue) .. ", got: " .. tostring(createdPayloads[1].dueWithTime))
 
-    -- Advance nowMs to dueAtMs: fires one-shot reminder for t-due only, sanitized & secret-redacted
+    -- Advance nowMs to dueAtMs: fires one-shot pill alert for t-due only, sanitized & secret-redacted
     _test_host.nowMs = dueAtMs
     update()
-    assert(#_test_host.notifyCalls == 1, "expected exactly 1 due-time reminder, got: " .. tostring(#_test_host.notifyCalls))
-    assert(_test_host.notifyCalls[1].title == "Task reminder", "unexpected title: " .. tostring(_test_host.notifyCalls[1].title))
-    local body = tostring(_test_host.notifyCalls[1].body or "")
+    assert(#_test_host.layerCalls.shown == 1 and _test_host.layerCalls.shown[1] == "idle_pill", "expected exactly 1 due-time pill alert, got: " .. tostring(#_test_host.layerCalls.shown))
+    assert(#_test_host.notifyCalls == 0, "must not call noctalia.notify for due-time alert")
+    local snap = noctalia.json.decode(noctalia.state.get("snapshot_json"))
+    assert(type(snap.pillAlert) == "table" and snap.pillAlert.id == "t-due", "pillAlert must target t-due")
     local expectedHHMM = os.date("%H:%M", math.floor(dueAtMs / 1000))
-    assert(body:find("Deploy Bearer [REDACTED]", 1, true) ~= nil, "body must sanitize and redact Bearer token: " .. body)
-    assert(body:find("super-secret-999", 1, true) == nil, "raw secret must not leak: " .. body)
-    assert(body:find("(scheduled " .. expectedHHMM .. ")", 1, true) ~= nil, "body must include scheduled HH:MM: " .. body)
+    assert(snap.pillAlert.title:find("Deploy Bearer [REDACTED]", 1, true) ~= nil, "pillAlert.title must sanitize and redact Bearer token: " .. tostring(snap.pillAlert.title))
+    assert(snap.pillAlert.title:find("super-secret-999", 1, true) == nil, "raw secret must not leak: " .. tostring(snap.pillAlert.title))
+    assert(snap.pillAlert.scheduledTime == expectedHHMM, "pillAlert.scheduledTime must match HH:MM: " .. tostring(snap.pillAlert.scheduledTime))
 
     -- Subsequent poll 1 minute later must NOT re-fire t-due
     _test_host.nowMs = dueAtMs + 60000
     update()
-    assert(#_test_host.notifyCalls == 1, "due-time reminder must be one-shot")
+    assert(#_test_host.layerCalls.shown == 1, "due-time pill alert must be one-shot")
 
     -- Offline state must not fire newly due tasks
     local offlineDueMs = dueAtMs + 120000
@@ -2253,7 +2232,7 @@ test("Quick-Add Time (Task 5 — Service): passes nowMs to QuickAdd.parse for du
     healthy = false
     _test_host.nowMs = offlineDueMs
     update()
-    assert(#_test_host.notifyCalls == 1, "must not fire due-time reminders while offline")
+    assert(#_test_host.layerCalls.shown == 1, "must not fire due-time alerts while offline")
   `);
 });
 
@@ -2463,15 +2442,13 @@ test("Payload Diet (DayView): strips _order from all items and empties done subt
   `);
 });
 
-test("Fingerprint Skip (Service): skips unchanged snapshot_json republish while still firing idle/due alerts and republishes on any change", () => {
+test("Fingerprint Skip (Service): skips unchanged snapshot_json republish while still firing due-time pill alerts and republishes on any change", () => {
   runNoctaliaLua(`
     local baseMs = 1700000000000
     local dueAtMs = baseMs + 5 * 60000
     _test_host.nowMs = baseMs
     _test_host.config.api_url = "http://127.0.0.1:3876"
     _test_host.config.api_token = "tok-fp-test"
-    _test_host.config.idle_alert_min = 10
-    _test_host.config.idle_alert_repeat_min = 30
 
     local todayStr = os.date("%Y-%m-%d")
     local tasks = {
@@ -2506,31 +2483,34 @@ test("Fingerprint Skip (Service): skips unchanged snapshot_json republish while 
     assert(loadfile(arg[1] .. "/service.luau"))()
     assert(publishCount == 1, "initial poll must publish snapshot_json once, got: " .. tostring(publishCount))
 
-    -- Consecutive identical poll 5 minutes later: must NOT republish snapshot_json,
-    -- YET must still fire due-time toast alert for t1!
+    -- Consecutive identical poll 1 minute later (before dueAtMs): must NOT republish snapshot_json
+    _test_host.nowMs = baseMs + 60000
+    update()
+    assert(publishCount == 1, "identical poll before dueAtMs must skip snapshot_json republish, got: " .. tostring(publishCount))
+
+    -- Consecutive identical poll at dueAtMs: fires due-time pill alert AND republishes snapshot_json with pillAlert
     _test_host.nowMs = dueAtMs
     update()
-    assert(publishCount == 1, "identical poll must skip snapshot_json republish, got: " .. tostring(publishCount))
-    assert(#_test_host.notifyCalls == 1, "due-time alert must still fire on skipped poll, got: " .. tostring(#_test_host.notifyCalls))
+    assert(#_test_host.layerCalls.shown == 1 and _test_host.layerCalls.shown[1] == "idle_pill", "due-time pill alert must fire at dueAtMs")
+    assert(#_test_host.notifyCalls == 0, "due-time alert must not call noctalia.notify")
+    assert(publishCount == 2, "firing pillAlert must republish snapshot_json, got: " .. tostring(publishCount))
 
-    -- Consecutive identical poll 10 minutes after dueAtMs: must NOT republish snapshot_json,
-    -- YET must still trigger idle_pill!
-    _test_host.nowMs = dueAtMs + 10 * 60000
+    -- Subsequent unchanged poll while pill stays open: skips snapshot_json republish
+    _test_host.nowMs = dueAtMs + 60000
     update()
-    assert(publishCount == 1, "second identical poll must still skip snapshot_json republish, got: " .. tostring(publishCount))
-    assert(#_test_host.layerCalls.shown == 1 and _test_host.layerCalls.shown[1] == "idle_pill", "idle_pill must still fire on skipped poll")
+    assert(publishCount == 2, "unchanged poll while pill stays open must skip snapshot_json republish, got: " .. tostring(publishCount))
 
     -- Task change (timeSpent changes) immediately republishes
     tasks[1].timeSpent = 60000
     _test_host.nowMs = dueAtMs + 11 * 60000
     update()
-    assert(publishCount == 2, "task change must immediately republish snapshot_json, got: " .. tostring(publishCount))
+    assert(publishCount == 3, "task change must immediately republish snapshot_json, got: " .. tostring(publishCount))
 
-    -- Active task change immediately republishes
+    -- Active task change immediately republishes (and auto-hides pill since t1 started)
     currentTask = { id = "t1", title = "Focus task", timeSpent = 60000, timeEstimate = 1800000 }
     _test_host.nowMs = dueAtMs + 12 * 60000
     update()
-    assert(publishCount == 3, "activeTask change must immediately republish snapshot_json, got: " .. tostring(publishCount))
+    assert(publishCount == 4, "activeTask change must immediately republish snapshot_json, got: " .. tostring(publishCount))
 
     -- Sort mode change immediately republishes
     noctalia.state.set("panel_cmd_json", noctalia.json.encode({
@@ -2539,13 +2519,13 @@ test("Fingerprint Skip (Service): skips unchanged snapshot_json republish while 
       action = "set_sort",
       mode = "alpha",
     }))
-    assert(publishCount == 4, "set_sort must immediately republish snapshot_json, got: " .. tostring(publishCount))
+    assert(publishCount == 5, "set_sort must immediately republish snapshot_json, got: " .. tostring(publishCount))
 
     -- Going offline (error log + connected change) immediately republishes
     healthy = false
     _test_host.nowMs = dueAtMs + 13 * 60000
     update()
-    assert(publishCount == 5, "offline error must immediately republish snapshot_json, got: " .. tostring(publishCount))
+    assert(publishCount == 6, "offline error must immediately republish snapshot_json, got: " .. tostring(publishCount))
 
     -- clear_error_log forces republish
     noctalia.state.set("panel_cmd_json", noctalia.json.encode({
@@ -2553,12 +2533,12 @@ test("Fingerprint Skip (Service): skips unchanged snapshot_json republish while 
       seq = 2,
       action = "clear_error_log",
     }))
-    assert(publishCount == 6, "clear_error_log must immediately republish snapshot_json, got: " .. tostring(publishCount))
+    assert(publishCount == 7, "clear_error_log must immediately republish snapshot_json, got: " .. tostring(publishCount))
 
     -- onConfigChanged forces republish even if state is otherwise identical
     healthy = true
     onConfigChanged()
-    assert(publishCount == 7, "onConfigChanged must force republish, got: " .. tostring(publishCount))
+    assert(publishCount == 8, "onConfigChanged must force republish, got: " .. tostring(publishCount))
     local countBeforeSecondConfig = publishCount
     onConfigChanged()
     assert(publishCount == countBeforeSecondConfig + 1, "onConfigChanged must force republish even on identical data, got: " .. tostring(publishCount))

@@ -42,20 +42,6 @@ label_key = "settings.poll_idle_sec.label"
 description_key = "settings.poll_idle_sec.description"
 default = 10
 
-[[setting]]
-key = "idle_alert_min"
-type = "int"
-label_key = "settings.idle_alert_min.label"
-description_key = "settings.idle_alert_min.description"
-default = 15
-
-[[setting]]
-key = "idle_alert_repeat_min"
-type = "int"
-label_key = "settings.idle_alert_repeat_min.label"
-description_key = "settings.idle_alert_repeat_min.description"
-default = 30
-
 # Headless background service owning polling, token discovery, and REST mutations
 [[service]]
 id = "sync"
@@ -82,7 +68,7 @@ name = "Super Productivity Sticky Note"
 description = "Read-only wallpaper sticky note showing today's active task timer and queued tasks."
 entry = "desktop_widget.luau"
 
-# Dynamic Island-style floating idle reminder pill anchored top-center under the bar
+# Dynamic Island-style floating scheduled-alert reminder pill anchored top-center under the bar
 [[layer]]
 id = "idle_pill"
 entry = "idle_pill.luau"

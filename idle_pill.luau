@@ -1,13 +1,13 @@
 --!nonstrict
--- Declarative [[layer]] Dynamic Island single-task sticky-note pill for Super Productivity.
--- Floats top-center under the bar without stealing keyboard focus, showing only the top queued
--- task title with one-click Start, Mark Done, and Dismiss actions over layer_cmd_json.
+-- Declarative [[layer]] Dynamic Island scheduled-alert notification pill for Super Productivity.
+-- Floats top-center under the bar without stealing keyboard focus, showing the triggered
+-- scheduled task reminder (snapshot.pillAlert) with one-click Start, Mark Done, and Dismiss
+-- actions over layer_cmd_json.
 -- Uses standard Lua/Luau-compatible syntax for Noctalia's Luau VM and local Lua behavioral tests.
 -- Sources:
 --   https://docs.noctalia.dev/development/plugins/declarative-ui (layer.render, ui.*)
 --   https://docs.noctalia.dev/development/plugins/runtime-api (noctalia.state, noctalia.getColor >= plugin_api 31)
 
-local DayView = require("./lib/day_view.luau")
 local ErrorLog = require("./lib/error_log.luau")
 local TimeUtil = require("./lib/time_util.luau")
 local UiShared = require("./lib/ui_shared.luau")
@@ -29,27 +29,32 @@ local function sendCommand(payload)
 	end
 end
 
-local function formatNextTitle(rawTitle)
-	local clean = TimeUtil.sanitizeSingleLineText(rawTitle, 200)
+local function formatAlertText(alert)
+	if type(alert) ~= "table" then
+		return "No active reminder"
+	end
+	local clean = TimeUtil.sanitizeSingleLineText(alert.title, 200)
 	local redacted = ErrorLog.redactSecrets(clean, nil, 0)
 	local truncated = TimeUtil.truncateUtf8(redacted, MAX_TITLE_CHARS, "…")
 	if truncated == "" then
-		return "Next task"
+		truncated = "Scheduled task"
+	end
+	local scheduledTime = TimeUtil.sanitizeSingleLineText(alert.scheduledTime, 16)
+	if scheduledTime ~= "" then
+		return scheduledTime .. " · " .. truncated
 	end
 	return truncated
 end
 
 local function renderPill()
 	local colors = UiShared.themeColors()
-	local today = (type(snapshot) == "table" and type(snapshot.today) == "table") and snapshot.today or {}
-	local queued = type(today.queued) == "table" and today.queued or {}
-	local topTask = DayView.findNextActionableTask(queued, TimeUtil.nowMs())
-	local topTaskId = (topTask ~= nil and topTask.id ~= nil) and tostring(topTask.id) or nil
-
-	local pillText = (topTask ~= nil) and formatNextTitle(topTask.title) or "No tasks queued"
+	local alert = (type(snapshot) == "table" and type(snapshot.pillAlert) == "table") and snapshot.pillAlert or nil
+	local rawId = (alert ~= nil and alert.id ~= nil) and tostring(alert.id) or ""
+	local alertTaskId = (rawId ~= "") and rawId or nil
+	local pillText = formatAlertText(alert)
 
 	local children = {
-		ui.glyph({ name = "pin", size = 15, color = colors.primary }),
+		ui.glyph({ name = "bell", size = 15, color = colors.primary }),
 		ui.label({
 			key = "pill-text",
 			text = pillText,
@@ -60,7 +65,7 @@ local function renderPill()
 		ui.spacer({}),
 	}
 
-	if topTaskId ~= nil then
+	if alertTaskId ~= nil then
 		table.insert(
 			children,
 			ui.button({
@@ -70,7 +75,7 @@ local function renderPill()
 				variant = "primary",
 				controlSize = "sm",
 				onClick = function()
-					sendCommand({ action = "start", taskId = topTaskId })
+					sendCommand({ action = "start", taskId = alertTaskId })
 				end,
 			})
 		)
@@ -83,7 +88,7 @@ local function renderPill()
 				variant = "ghost",
 				controlSize = "sm",
 				onClick = function()
-					sendCommand({ action = "set_done", taskId = topTaskId, isDone = true })
+					sendCommand({ action = "set_done", taskId = alertTaskId, isDone = true })
 				end,
 			})
 		)

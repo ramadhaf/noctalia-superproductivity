@@ -46,10 +46,9 @@ local state = {
 	probe = nil,
 	quickAddSuccessSeq = 0,
 	sortMode = DayView.normalizeSortMode(noctalia.state.get("task_sort_mode")),
-	idleSinceMs = nil,
-	lastIdleAlertMs = nil,
 	idlePillVisible = false,
 	idlePillManualTest = false,
+	pillAlertTask = nil,
 	firedDueAlerts = {},
 	firedDueAlertsCount = 0,
 	lastCmdBySender = {},
@@ -112,20 +111,6 @@ local function applyRateLimitIfNeeded(err)
 	end
 end
 
-local function getIdleAlertConfig()
-	local rawDelay = noctalia.getConfig("idle_alert_min")
-	local delayMin = (rawDelay ~= nil) and tonumber(rawDelay) or 15
-	if not delayMin then
-		delayMin = 15
-	end
-	local rawRepeat = noctalia.getConfig("idle_alert_repeat_min")
-	local repeatMin = (rawRepeat ~= nil) and tonumber(rawRepeat) or 30
-	if not repeatMin then
-		repeatMin = 30
-	end
-	return math.max(0, math.floor(delayMin)), math.max(0, math.floor(repeatMin))
-end
-
 local function showIdlePill()
 	if type(noctalia.layer) ~= "table" or type(noctalia.layer.show) ~= "function" then
 		return
@@ -138,6 +123,7 @@ end
 
 local function hideIdlePill()
 	state.idlePillManualTest = false
+	state.pillAlertTask = nil
 	if not state.idlePillVisible then
 		return
 	end
@@ -145,39 +131,6 @@ local function hideIdlePill()
 	if type(noctalia.layer) == "table" and type(noctalia.layer.hide) == "function" then
 		pcall(noctalia.layer.hide, IDLE_PILL_LAYER_ID)
 	end
-end
-
-local function evaluateIdleAlert(nowMs, todayView)
-	local queued = (type(todayView) == "table" and type(todayView.queued) == "table") and todayView.queued or nil
-	local hasActionableTask = (queued ~= nil) and (DayView.findNextActionableTask(queued, nowMs) ~= nil)
-	if not state.connected or state.activeTask ~= nil or not hasActionableTask then
-		state.idleSinceMs = nil
-		state.lastIdleAlertMs = nil
-		if not state.idlePillManualTest then
-			hideIdlePill()
-		end
-		return
-	end
-	if state.idleSinceMs == nil then
-		state.idleSinceMs = nowMs
-	end
-	local delayMin, repeatMin = getIdleAlertConfig()
-	if delayMin <= 0 then
-		if not state.idlePillManualTest then
-			hideIdlePill()
-		end
-		return
-	end
-	if (nowMs - state.idleSinceMs) < (delayMin * 60000) then
-		return
-	end
-	local shouldFire = (state.lastIdleAlertMs == nil)
-		or (repeatMin > 0 and (nowMs - state.lastIdleAlertMs) >= (repeatMin * 60000))
-	if not shouldFire then
-		return
-	end
-	state.lastIdleAlertMs = nowMs
-	showIdlePill()
 end
 
 local function pruneFiredDueAlerts(nowMs)
@@ -197,32 +150,70 @@ local function pruneFiredDueAlerts(nowMs)
 end
 
 local function evaluateDueTimeAlerts(nowMs)
-	if not state.connected or type(noctalia.notify) ~= "function" then
-		return
+	if not state.connected then
+		if not state.idlePillManualTest then
+			hideIdlePill()
+		end
+		return false
 	end
-	pruneFiredDueAlerts(nowMs)
-	for _, task in ipairs(state.tasks or {}) do
-		if type(task) == "table" and task.id ~= nil and task.isDone ~= true then
-			local dueMs = tonumber(task.dueWithTime)
-			if dueMs and dueMs > 0 and dueMs <= nowMs and (nowMs - dueMs) <= DUE_ALERT_WINDOW_MS then
-				local alertKey = tostring(task.id) .. ":" .. tostring(dueMs)
-				if not state.firedDueAlerts[alertKey] then
-					state.firedDueAlerts[alertKey] = nowMs
-					state.firedDueAlertsCount = state.firedDueAlertsCount + 1
-					local cleanTitle = ErrorLog.redactSecrets(
-						TimeUtil.sanitizeSingleLineText(task.title, 80),
-						state.token,
-						80
-					)
-					if cleanTitle == "" then
-						cleanTitle = "Scheduled task"
+
+	local activeId = (state.activeTask and state.activeTask.id) and tostring(state.activeTask.id) or nil
+	if state.pillAlertTask ~= nil and not state.idlePillManualTest then
+		local alertId = state.pillAlertTask.id
+		if alertId ~= nil then
+			if activeId ~= nil and activeId == alertId then
+				hideIdlePill()
+			else
+				local stillPending = false
+				for _, task in ipairs(state.tasks or {}) do
+					if type(task) == "table" and task.id ~= nil and tostring(task.id) == alertId then
+						if task.isDone ~= true then
+							stillPending = true
+						end
+						break
 					end
-					local scheduledStr = os.date("%H:%M", math.floor(dueMs / 1000))
-					pcall(noctalia.notify, "Task reminder", cleanTitle .. " (scheduled " .. scheduledStr .. ")")
+				end
+				if not stillPending then
+					hideIdlePill()
 				end
 			end
 		end
 	end
+
+	pruneFiredDueAlerts(nowMs)
+	local triggered = false
+	for _, task in ipairs(state.tasks or {}) do
+		if type(task) == "table" and task.id ~= nil and task.isDone ~= true then
+			local taskId = tostring(task.id)
+			if taskId ~= activeId then
+				local dueMs = tonumber(task.dueWithTime)
+				if dueMs and dueMs > 0 and dueMs == dueMs and dueMs < math.huge and dueMs <= nowMs and (nowMs - dueMs) <= DUE_ALERT_WINDOW_MS then
+					local alertKey = taskId .. ":" .. tostring(dueMs)
+					if not state.firedDueAlerts[alertKey] then
+						state.firedDueAlerts[alertKey] = nowMs
+						state.firedDueAlertsCount = state.firedDueAlertsCount + 1
+						local cleanTitle = ErrorLog.redactSecrets(
+							TimeUtil.sanitizeSingleLineText(task.title, 80),
+							state.token,
+							80
+						)
+						if cleanTitle == "" then
+							cleanTitle = "Scheduled task"
+						end
+						state.pillAlertTask = {
+							id = taskId,
+							title = cleanTitle,
+							dueWithTime = dueMs,
+							scheduledTime = os.date("%H:%M", math.floor(dueMs / 1000)),
+						}
+						state.idlePillManualTest = false
+						triggered = true
+					end
+				end
+			end
+		end
+	end
+	return triggered
 end
 
 local function computeSnapshotFingerprint(todayStr)
@@ -243,6 +234,13 @@ local function computeSnapshotFingerprint(todayStr)
 		table.insert(parts, "A:" .. tostring(active.id) .. ":" .. tostring(active.title or "") .. ":" .. tostring(active.timeSpent or 0) .. ":" .. tostring(active.timeEstimate or 0) .. ":" .. tostring(active.startedAt or active.trackingStartedAt or 0))
 	else
 		table.insert(parts, "A:none")
+	end
+
+	local pillAlert = state.pillAlertTask
+	if type(pillAlert) == "table" then
+		table.insert(parts, "L:" .. tostring(pillAlert.id or "") .. ":" .. tostring(pillAlert.title or "") .. ":" .. tostring(pillAlert.scheduledTime or ""))
+	else
+		table.insert(parts, "L:none")
 	end
 
 	local probe = state.probe
@@ -283,10 +281,12 @@ end
 local function publishSnapshot(force)
 	local nowMs = getNowMs()
 	local todayStr = TimeUtil.getTodayDateString()
+	local shouldShowPill = evaluateDueTimeAlerts(nowMs)
 	local fingerprint = computeSnapshotFingerprint(todayStr)
 	if force ~= true and state.cachedTodayView ~= nil and state.lastSnapshotFingerprint == fingerprint then
-		evaluateIdleAlert(nowMs, state.cachedTodayView)
-		evaluateDueTimeAlerts(nowMs)
+		if shouldShowPill then
+			showIdlePill()
+		end
 		return
 	end
 
@@ -306,8 +306,6 @@ local function publishSnapshot(force)
 
 	local todayView, yesterdayView = DayView.buildTodayAndYesterday(state.tasks, activeId, activeElapsed, todayStr, state.tags, state.sortMode)
 	state.cachedTodayView = todayView
-	evaluateIdleAlert(nowMs, todayView)
-	evaluateDueTimeAlerts(nowMs)
 
 	local publicTags = {}
 	for _, tag in ipairs(state.tags or {}) do
@@ -332,6 +330,7 @@ local function publishSnapshot(force)
 		quickAddSuccessSeq = state.quickAddSuccessSeq,
 		sortMode = state.sortMode,
 		activeTask = activePayload,
+		pillAlert = state.pillAlertTask,
 		tags = publicTags,
 		today = todayView,
 		yesterday = yesterdayView,
@@ -354,6 +353,9 @@ local function publishSnapshot(force)
 	if ok and type(encoded) == "string" then
 		state.lastSnapshotFingerprint = fingerprint
 		noctalia.state.set("snapshot_json", encoded)
+	end
+	if shouldShowPill then
+		showIdlePill()
 	end
 end
 
@@ -697,6 +699,29 @@ local function handleCommand(cmd, defaultSender)
 		runConnectionProbe()
 	elseif cmd.action == "test_idle_pill" then
 		state.idlePillManualTest = true
+		local nowMs = getNowMs()
+		local queued = (type(state.cachedTodayView) == "table" and type(state.cachedTodayView.queued) == "table")
+			and state.cachedTodayView.queued or {}
+		local sample = DayView.findNextActionableTask(queued, nowMs)
+		if sample ~= nil and sample.id ~= nil then
+			local cleanTitle = ErrorLog.redactSecrets(
+				TimeUtil.sanitizeSingleLineText(sample.title, 80),
+				state.token,
+				80
+			)
+			state.pillAlertTask = {
+				id = tostring(sample.id),
+				title = (cleanTitle ~= "") and cleanTitle or "Test scheduled task",
+				scheduledTime = os.date("%H:%M", math.floor(nowMs / 1000)),
+			}
+		else
+			state.pillAlertTask = {
+				id = nil,
+				title = "Test scheduled task",
+				scheduledTime = os.date("%H:%M", math.floor(nowMs / 1000)),
+			}
+		end
+		publishSnapshot(true)
 		showIdlePill()
 	elseif cmd.action == "test_due_toast" then
 		if type(noctalia.notify) == "function" then
@@ -705,20 +730,33 @@ local function handleCommand(cmd, defaultSender)
 		end
 	elseif cmd.action == "dismiss_idle_pill" then
 		hideIdlePill()
+		publishSnapshot(true)
 	elseif cmd.action == "start" and cmd.taskId then
-		hideIdlePill()
-		Api.startTask(apiUrl, state.token, tostring(cmd.taskId), onMutationDone)
+		local targetId = tostring(cmd.taskId)
+		if sender == "layer" or (state.pillAlertTask ~= nil and state.pillAlertTask.id == targetId) then
+			hideIdlePill()
+		end
+		Api.startTask(apiUrl, state.token, targetId, onMutationDone)
 	elseif cmd.action == "stop" then
 		Api.stopTracking(apiUrl, state.token, onMutationDone)
 	elseif cmd.action == "set_done" and cmd.taskId then
-		if sender == "layer" then
+		local targetId = tostring(cmd.taskId)
+		if sender == "layer" or (cmd.isDone == true and state.pillAlertTask ~= nil and state.pillAlertTask.id == targetId) then
 			hideIdlePill()
 		end
-		Api.setTaskDone(apiUrl, state.token, tostring(cmd.taskId), cmd.isDone == true, activeId, onMutationDone)
+		Api.setTaskDone(apiUrl, state.token, targetId, cmd.isDone == true, activeId, onMutationDone)
 	elseif cmd.action == "defer" and cmd.taskId and type(cmd.dueDay) == "string" then
-		Api.deferTask(apiUrl, state.token, tostring(cmd.taskId), cmd.dueDay, activeId, onMutationDone)
+		local targetId = tostring(cmd.taskId)
+		if state.pillAlertTask ~= nil and state.pillAlertTask.id == targetId then
+			hideIdlePill()
+		end
+		Api.deferTask(apiUrl, state.token, targetId, cmd.dueDay, activeId, onMutationDone)
 	elseif cmd.action == "delete" and cmd.taskId then
-		Api.deleteTask(apiUrl, state.token, tostring(cmd.taskId), activeId, onMutationDone)
+		local targetId = tostring(cmd.taskId)
+		if state.pillAlertTask ~= nil and state.pillAlertTask.id == targetId then
+			hideIdlePill()
+		end
+		Api.deleteTask(apiUrl, state.token, targetId, activeId, onMutationDone)
 	elseif cmd.action == "quick_add" and type(cmd.text) == "string" then
 		local parsed = QuickAdd.parse(cmd.text, state.tags, TimeUtil.getTodayDateString(), getNowMs())
 		if not parsed.ok then
@@ -760,8 +798,6 @@ function onConfigChanged()
 	state.probe = nil
 	state.authRetryDone = false
 	state.rateLimitBackoffMs = 0
-	state.idleSinceMs = nil
-	state.lastIdleAlertMs = nil
 	state.lastSnapshotFingerprint = nil
 	state.cachedTodayView = nil
 	hideIdlePill()

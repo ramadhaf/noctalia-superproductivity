@@ -1,18 +1,18 @@
-# Tasks: Scheduled-Alert Pill Notification Behaviors (v2)
+# Tasks: Live Noctalia Theme Color Roles
 
 Source plan: `tasks/plan.md`  
-Source spec: `spec/SPEC-scheduled-alert-pill-v2.md`
+Source spec: `spec/SPEC-live-theme-color-roles.md`
 
-## Task 1: Add `+N` queue badge and Snooze (`alarm-snooze`) button to `idle_pill.luau`
-- [x] **RED:** Extend `tests/idle-pill.test.mjs` for `pill-more` (`+N`) badge and `pill-snooze` (`alarm-snooze`, `"Snooze 10m"`) button dispatching `snooze_idle_pill`. Confirm failure.
-- [x] **GREEN:** Implement `pill-more` and `pill-snooze` in `idle_pill.luau`. Confirm `tests/idle-pill.test.mjs` passes.
-- [x] **REFACTOR:** Clean up layout spacing and re-run `node --test tests/idle-pill.test.mjs`.
+## Task 1: Semantic Noctalia role palette in `lib/ui_shared.luau`
+- [x] **RED:** Update `tests/noctalia-plugin.test.mjs` to assert `UiShared.themeColors()` returns all 12 semantic Noctalia v5 role names, returns a fresh table per call, works when `noctalia.getColor` returns `nil`, and asserts `progress-t1` `fill == "error"`. Confirm failure.
+- [x] **GREEN:** Implement semantic role table in `lib/ui_shared.luau`. Confirm `node --test tests/noctalia-plugin.test.mjs` passes.
+- [x] **REFACTOR:** Review `lib/ui_shared.luau` for clarity and re-run `node --test tests/noctalia-plugin.test.mjs`.
 
-## Task 2: Implement reschedule auto-hide, FIFO queue, 10m Snooze, and 30m catch-up in `service.luau`
-- [x] **RED:** Add behavioral tests in `tests/noctalia-plugin.test.mjs` for reschedule auto-hide, FIFO queue + `+N` advancement, 10m Snooze + auto-cancel, and 30m catch-up window (update stale window test from 6m to 35m). Confirm failure.
-- [x] **GREEN:** Implement FIFO queue, reschedule validation, 10m Snooze, and 30m catch-up window in `service.luau`. Confirm `node --test` passes.
-- [x] **REFACTOR:** Clean up helpers in `service.luau` and re-run `node --test`.
+## Task 2: Desktop sticky note, panel error strip, and idle pill live-role polish
+- [x] **RED:** Add behavioral assertions in `tests/desktop-sticky-note.test.mjs` (card `fill`/`border`/`borderWidth`, `active-callout` `on_primary_container`, zero hex strings in tree), `tests/idle-pill.test.mjs` (semantic role props, zero hex strings in tree), and `tests/noctalia-plugin.test.mjs` (`error-strip` `on_error_container`, zero hex strings in panel tree). Confirm failure.
+- [x] **GREEN:** Update `desktop_widget.luau` (`borderWidth = 1`, `onPrimaryContainer` on `active-callout`) and `panel.luau` (`onErrorContainer` on `error-strip`). Confirm `node --test` passes.
+- [x] **REFACTOR:** Verify clean style across touched UI files and re-run `node --test`.
 
-## Task 3: Update docs & close spec
-- [x] Update `README.md` with 30m window, FIFO queue, Snooze (`alarm-snooze`), and reschedule auto-hide.
-- [x] Mark `spec/SPEC-scheduled-alert-pill-v2.md` `Status: implemented` and run full `node --test && noctalia plugins lint .`.
+## Task 3: Docs sync & spec closure
+- [x] Update `AGENTS.md` and header comments in `desktop_widget.luau`, `idle_pill.luau`, `panel.luau`, `lib/ui_shared.luau`.
+- [x] Mark `spec/SPEC-live-theme-color-roles.md` `Status: implemented` and run full `node --test && noctalia plugins lint .`.

@@ -4,6 +4,32 @@ All notable changes to the **Super Productivity Noctalia v5 Plugin** (`superprod
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.0] - 2026-12-07
+
+### Added
+- **Single-Task Sticky-Note Idle Pill (`idle_pill.luau`, `service.luau`):** Simplified the floating idle reminder pill to show only the top actionable task with a leading `pin` glyph, one-click **Start**, **Mark done** (`✓`), and **Dismiss** (`×`) actions. Clicking **Mark done** from the pill hides it immediately and respects the repeat cooldown.
+
+### Fixed
+- **Skip future-scheduled tasks in idle pill (`lib/day_view.luau`, `service.luau`, `idle_pill.luau`):** Preserved `dueWithTime` on Today's queued items and skipped tasks scheduled in the future (`dueWithTime > now`) so the idle pill no longer pops up early for tasks scheduled hours later; the pill automatically resumes once a task becomes due.
+- **Stuck in-flight poll recovery (`service.luau`):** Added in-flight poll timeouts (`POLL_INFLIGHT_TIMEOUT_MS = 15s`, `POLL_FORCE_TIMEOUT_MS = 5s`) and chained `/tasks` → `/current` → `/tags` callbacks so an aborted HTTP callback can no longer deadlock polling or Play actions.
+
+### Changed
+- **Shared clock helper (`lib/time_util.luau`):** Centralized `TimeUtil.nowMs()` and removed duplicate `getNowMs` helpers across `service.luau`, `idle_pill.luau`, and `lib/quick_add.luau`.
+
+### Security
+- **Finite timestamp bounds (`lib/day_view.luau`, `lib/time_util.luau`):** Rejected non-finite `dueWithTime` (`"inf"`, `"1e500"`, `math.huge`) and non-finite `noctalia.nowMs()` values at the boundary to prevent JSON encoding failures on untrusted payloads.
+
+## [1.4.0] - 2026-12-06
+
+### Added
+- **Dynamic Island Idle Reminder Pill (`[[layer]]`, `idle_pill.luau`, `service.luau`):** Floating top-center reminder capsule (`keyboard_focus = "none"`) with configurable `idle_alert_min` and `idle_alert_repeat_min` settings.
+- **Quick-Add Time Scheduling & Autosuggestions (`lib/quick_add.luau`, `panel.luau`, `service.luau`):** Added `@HH:MM` and `@+<duration>` scheduling into `dueWithTime`, live `~`/`@` suggestion dropdown with bell preview pill, and one-shot scheduled due-time toast notifications.
+- **Task Sort Modes & Quiet Over-Estimate Indicator (`lib/day_view.luau`, `panel.luau`, `widget.luau`, `desktop_widget.luau`):** Added persisted task sort modes (`default`, `overdue`, `shortest`, `longest`, `alpha`) and a quiet bar indicator when active elapsed time exceeds estimate.
+- **Diagnostics Testing Strip (`lib/panel_diagnostics.luau`, `service.luau`):** Added **Test Pill** and **Test Toast** triggers in the panel and via IPC (`test_pill`, `test_toast`).
+
+### Performance
+- **Snapshot payload diet & fingerprint skip (`lib/day_view.luau`, `service.luau`):** Stripped internal `_order` fields, emptied completed task subtasks in snapshots, and skipped `snapshot_json` republishes on unchanged polls while still evaluating idle and due-time alerts.
+
 ## [1.3.0] - 2026-12-04
 
 ### Added

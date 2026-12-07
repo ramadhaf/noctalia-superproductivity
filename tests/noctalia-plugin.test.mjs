@@ -2289,6 +2289,80 @@ test("Regression (Service CPU Budget): pollAll finishes /tasks in its own callba
   `);
 });
 
+test("Regression (Stuck Poll Deadlock): Play button and periodic update recover automatically when an earlier /tasks HTTP callback aborts mid-flight", () => {
+  runNoctaliaLua(`
+    local todayStr = os.date("%Y-%m-%d")
+    local baseMs = 1700000000000
+    _test_host.nowMs = baseMs
+    _test_host.config.api_url = "http://127.0.0.1:3876"
+    _test_host.config.api_token = "tok-recover"
+
+    local dropTasksOnce = false
+    local activeBody = "null"
+    local startedIds = {}
+
+    local origHttp = noctalia.http
+    noctalia.http = function(req, cb)
+      if dropTasksOnce and req.url:find("/tasks", 1, true) then
+        -- Simulate an async HTTP callback that aborts (e.g. Luau CPU budget exceeded)
+        -- without invoking its completion handler.
+        dropTasksOnce = false
+        return true
+      end
+      return origHttp(req, cb)
+    end
+
+    _test_host.httpHandler = function(req)
+      if req.url:find("/health", 1, true) then
+        return { ok = true, status = 200, body = '{"ok":true}' }
+      elseif req.method == "POST" and req.url:find("/task-control/current", 1, true) then
+        local body = noctalia.json.decode(req.body or "{}")
+        table.insert(startedIds, body.taskId)
+        activeBody = noctalia.json.encode({ id = body.taskId, title = "Started Task", timeSpent = 0, timeEstimate = 600000 })
+        return { ok = true, status = 200, body = '{"ok":true}' }
+      elseif req.url:find("/task-control/current", 1, true) then
+        return { ok = true, status = 200, body = activeBody }
+      elseif req.url:find("/tasks", 1, true) then
+        return { ok = true, status = 200, body = noctalia.json.encode({
+          { id = "t1", title = "Started Task", dueDay = todayStr, isDone = false },
+        }) }
+      elseif req.url:find("/tags", 1, true) then
+        return { ok = true, status = 200, body = "[]" }
+      end
+      return { ok = true, status = 200, body = "{}" }
+    end
+
+    assert(loadfile(arg[1] .. "/service.luau"))()
+
+    -- 1. Trigger a poll whose /tasks callback aborts, leaving pollInFlight stuck true
+    dropTasksOnce = true
+    _test_host.nowMs = baseMs + 10000
+    update()
+
+    -- 2. 6 seconds later, user clicks Play -> must start task AND recover from stuck pollInFlight to publish activeTask
+    _test_host.nowMs = baseMs + 16000
+    noctalia.state.set("panel_cmd_json", noctalia.json.encode({
+      sender = "panel",
+      seq = 1,
+      action = "start",
+      taskId = "t1",
+    }))
+    assert(#startedIds == 1 and startedIds[1] == "t1", "expected Play to POST /task-control/current for t1")
+    local snap1 = noctalia.json.decode(noctalia.state.get("snapshot_json"))
+    assert(snap1.activeTask ~= nil and snap1.activeTask.id == "t1", "expected snapshot_json to recover and reflect activeTask t1 after Play")
+
+    -- 3. Trigger another aborted poll; periodic update() after 16s must also self-heal
+    dropTasksOnce = true
+    _test_host.nowMs = baseMs + 30000
+    update()
+    activeBody = "null"
+    _test_host.nowMs = baseMs + 46000
+    update()
+    local snap2 = noctalia.json.decode(noctalia.state.get("snapshot_json"))
+    assert(snap2.activeTask == nil, "expected periodic update() to recover from stuck pollInFlight after timeout")
+  `);
+});
+
 test("Diagnostics Testing Menu: renders Test Pill and Test Toast buttons and triggers layer/notify via service and IPC", () => {
   runNoctaliaLua(`
     local function findNodes(node, pred, out)

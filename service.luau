@@ -15,6 +15,8 @@ local TimeUtil = require("./lib/time_util.luau")
 local OFFLINE_BACKOFF_MS = 20000
 local RATE_LIMIT_BASE_MS = 5000
 local RATE_LIMIT_MAX_MS = 60000
+local POLL_INFLIGHT_TIMEOUT_MS = 15000
+local POLL_FORCE_TIMEOUT_MS = 5000
 local MAX_CMD_BYTES = 16384 -- 16 KB cap on state command payloads before json.decode
 local IDLE_PILL_LAYER_ID = "idle_pill"
 local DUE_ALERT_WINDOW_MS = 300000 -- 5-minute trigger window
@@ -38,6 +40,7 @@ local state = {
 	lastMutationDurationMs = nil,
 	pollGeneration = 0,
 	pollInFlight = false,
+	pollStartedMs = 0,
 	pendingRepoll = false,
 	probeGeneration = 0,
 	probe = nil,
@@ -377,17 +380,25 @@ local function handleAuthFailureIfNeeded(err)
 end
 
 pollAll = function(force)
+	local pollStartedMs = getNowMs()
 	if state.pollInFlight then
-		if force then
-			state.pendingRepoll = true
+		local elapsedMs = pollStartedMs - (state.pollStartedMs or 0)
+		local timeoutMs = force and POLL_FORCE_TIMEOUT_MS or POLL_INFLIGHT_TIMEOUT_MS
+		if elapsedMs < timeoutMs then
+			if force then
+				state.pendingRepoll = true
+			end
+			return
 		end
-		return
+		-- Recover automatically if a prior async HTTP callback hung or aborted (e.g. CPU budget limit).
+		state.pollInFlight = false
+		state.pendingRepoll = false
 	end
 	state.pollInFlight = true
+	state.pollStartedMs = pollStartedMs
 	state.pendingRepoll = false
 	state.pollGeneration = state.pollGeneration + 1
 	local myGen = state.pollGeneration
-	local pollStartedMs = getNowMs()
 
 	local apiUrl = getConfigValues()
 	if state.token == "" then
@@ -421,16 +432,11 @@ pollAll = function(force)
 		end
 
 		state.connected = true
-		local pending = 2
 		local firstErr = nil
 		local pollErrors = {}
 
-		local function doneOne()
+		local function finishPoll()
 			if myGen ~= state.pollGeneration then
-				return
-			end
-			pending = pending - 1
-			if pending > 0 then
 				return
 			end
 			state.pollInFlight = false
@@ -461,8 +467,8 @@ pollAll = function(force)
 			end
 		end
 
-		-- Fetch /tasks first in its own HTTP callback so decoding a large task list
-		-- never shares the same Luau CPU budget as DayView + publishSnapshot().
+		-- Chain /tasks -> /current -> /tags so heavy /tasks JSON decoding stays minimal
+		-- inside its own HTTP callback and finishPoll() runs in the tiny /tags callback.
 		Api.getTasks(apiUrl, state.token, function(tasksErr, tasks)
 			if myGen ~= state.pollGeneration then
 				return
@@ -484,20 +490,19 @@ pollAll = function(force)
 				else
 					state.activeTask = task
 				end
-				doneOne()
-			end)
 
-			Api.getTags(apiUrl, state.token, function(err, tags)
-				if myGen ~= state.pollGeneration then
-					return
-				end
-				if err then
-					firstErr = firstErr or err
-					table.insert(pollErrors, { source = "poll:tags", err = err })
-				else
-					state.tags = tags
-				end
-				doneOne()
+				Api.getTags(apiUrl, state.token, function(tagsErr, tags)
+					if myGen ~= state.pollGeneration then
+						return
+					end
+					if tagsErr then
+						firstErr = firstErr or tagsErr
+						table.insert(pollErrors, { source = "poll:tags", err = tagsErr })
+					else
+						state.tags = tags
+					end
+					finishPoll()
+				end)
 			end)
 		end)
 	end)

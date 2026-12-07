@@ -1,38 +1,40 @@
-# Implementation Plan: Scheduled-Alert Notification Pill
+# Implementation Plan: Scheduled-Alert Pill Notification Behaviors (v2)
 
-Source spec: `spec/SPEC-scheduled-alert-pill.md`
+Source spec: `spec/SPEC-scheduled-alert-pill-v2.md`
 
 ## Overview
-Repurpose `idle_pill` so it acts strictly as a scheduled task-reminder notification driven by `dueWithTime` alerts instead of idle timers, replacing `noctalia.notify` due-time toasts and removing unused idle-alert settings.
+Add reschedule auto-dismiss, a FIFO alert queue with `+N` badge, a 10-minute Snooze button (`alarm-snooze`), and a 30-minute missed-alert catch-up window to `idle_pill.luau` and `service.luau`, while keeping the pill silent and standalone.
 
 ## Tasks
 
-### Task 1: Render `snapshot.pillAlert` in `idle_pill.luau`
+### Task 1: Add `+N` queue badge and Snooze (`alarm-snooze`) button to `idle_pill.luau`
 - **Scope:** Small (`idle_pill.luau`, `tests/idle-pill.test.mjs`)
 - **Verification:** `node --test tests/idle-pill.test.mjs`
 - **Steps (TDD):**
-  1. **RED:** Update `tests/idle-pill.test.mjs` UI tests to verify `idle_pill.luau` renders `snapshot.pillAlert` with leading `"bell"` glyph, sanitized/redacted title + optional `scheduledTime` prefix, `pill-start`/`pill-done`/`pill-dismiss` targeting `pillAlert.id`, omits `pill-start`/`pill-done` when `pillAlert` is nil (`"No active reminder"`) or has no `id`, and handles nil/empty `snapshot_json` safely. Confirm failure.
-  2. **GREEN:** Update `idle_pill.luau` to render from `snapshot.pillAlert` with `"bell"` glyph, defense-in-depth sanitization/redaction, and conditional action buttons. Confirm tests pass.
-  3. **REFACTOR:** Clean up unused imports (`DayView`, `TimeUtil.nowMs` if unused) and re-run `node --test tests/idle-pill.test.mjs`.
+  1. **RED:** Extend `tests/idle-pill.test.mjs` to assert:
+     - `pill-more` (`+N`) badge renders when `pillAlert.moreCount > 0` and is omitted when `moreCount == 0` or nil.
+     - `pill-snooze` (`alarm-snooze`, tooltip `"Snooze 10m"`) renders when `pillAlert.id` is present, dispatches `{ action = "snooze_idle_pill", taskId = ... }` over `layer_cmd_json`, and is omitted when `pillAlert` is nil or has no `id`.
+     - Confirm failure.
+  2. **GREEN:** Update `idle_pill.luau` with `pill-more` label, `pill-snooze` button, and `MAX_TITLE_CHARS = 30`. Confirm tests pass.
+  3. **REFACTOR:** Keep `idle_pill.luau` concise and re-run `node --test tests/idle-pill.test.mjs`.
 
-### Task 2: Replace idle alerts & due toasts with scheduled-alert pill in `service.luau` and manifest
-- **Scope:** Medium (`service.luau`, `plugin.toml`, `translations/en.json`, `tests/noctalia-plugin.test.mjs`, `tests/idle-pill.test.mjs`)
+### Task 2: Implement reschedule auto-hide, FIFO queue, 10m Snooze, and 30m catch-up in `service.luau`
+- **Scope:** Medium (`service.luau`, `tests/noctalia-plugin.test.mjs`)
 - **Verification:** `node --test`
 - **Steps (TDD):**
-  1. **RED:** Update service alert tests in `tests/noctalia-plugin.test.mjs` and `tests/idle-pill.test.mjs` to assert:
-     - Being idle with queued tasks never shows `idle_pill` and never calls `noctalia.notify`.
-     - When a non-done, non-active task's `dueWithTime` hits (within 5m window), `service.luau` publishes `snapshot.pillAlert` (sanitized/redacted title + `scheduledTime`) and shows `idle_pill` without calling `noctalia.notify`—even when another task is actively running, and even on fingerprint-skipped polls.
-     - One-shot deduplication prevents re-firing the same `taskId:dueWithTime`; stale (>5m), done, future, non-finite, and active tasks do not fire.
-     - Pill stays visible across polls until `dismiss_idle_pill`, layer `start`/`set_done`, matching-task `start`/`set_done`/`delete` from panel or external SP poll, `onConfigChanged`, or going offline.
-     - `test_idle_pill` / IPC `test_pill` populates a preview `pillAlert` and shows `idle_pill`.
-     - Confirm tests fail against current code.
-  2. **GREEN:** Remove `evaluateIdleAlert` / `getIdleAlertConfig` / idle state fields from `service.luau`, remove `idle_alert_min` & `idle_alert_repeat_min` from `plugin.toml` and `translations/en.json`, and wire `evaluateDueTimeAlerts` + `state.pillAlertTask` + snapshot fingerprint + command handlers in `service.luau`.
-  3. **REFACTOR:** Review `service.luau` for clarity and ensure `node --test` (including `noctalia plugins lint .`) passes cleanly.
+  1. **RED:** Add behavioral tests in `tests/noctalia-plugin.test.mjs` covering:
+     - Rescheduled task (or cleared `dueWithTime`) auto-hides the pill on the next poll.
+     - Simultaneous & back-to-back due tasks queue in FIFO order (earliest `dueWithTime` first), publish `moreCount = 1`, and advance to the next alert when the front alert is dismissed, started, marked done, or snoozed—only hiding the layer once the queue empties.
+     - Snooze (`snooze_idle_pill`) hides the alert (or advances queue), re-surfaces the task after 10 minutes (`600000` ms) with zero `noctalia.notify` calls, and cancels silently if the task is started, completed, deleted, or rescheduled before 10 minutes elapse.
+     - 30-minute catch-up window fires a task due 20 minutes ago once, while skipping a task due 35 minutes ago.
+     - Confirm tests fail against current `service.luau`.
+  2. **GREEN:** Implement `DUE_ALERT_WINDOW_MS = 1800000`, `SNOOZE_DURATION_MS = 600000`, `state.pillAlertQueue`, `state.snoozedAlerts`, `isTaskStillMatchingAlert`, FIFO sorting/advancement, and `snooze_idle_pill` in `service.luau`. Confirm `node --test` passes.
+  3. **REFACTOR:** Review `service.luau` alert helpers for clarity and re-run `node --test`.
 
-### Task 3: Update documentation and close spec
-- **Scope:** Small (`README.md`, `spec/SPEC-scheduled-alert-pill.md`)
-- **Verification:** `node --test`
+### Task 3: Update README & finalize spec
+- **Scope:** Small (`README.md`, `spec/SPEC-scheduled-alert-pill-v2.md`)
+- **Verification:** `node --test && noctalia plugins lint .`
 - **Steps:**
-  1. Update `README.md` descriptions of `service.luau` and `idle_pill.luau` (and glyph list) to reflect scheduled-alert pill behavior.
-  2. Mark `spec/SPEC-scheduled-alert-pill.md` `Status: implemented`.
-  3. Run full `node --test` + `noctalia plugins lint .`.
+  1. Update `README.md` to mention the 30-minute catch-up window, FIFO queue (`+N`), Snooze (`alarm-snooze`), and reschedule auto-hide.
+  2. Mark `spec/SPEC-scheduled-alert-pill-v2.md` `Status: implemented`.
+  3. Run full `node --test && noctalia plugins lint .`.

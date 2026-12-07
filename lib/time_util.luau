@@ -280,6 +280,17 @@ function M.sanitizeErrorSnippet(rawText, maxLen)
 	return M.truncateUtf8(text, limit, "…")
 end
 
+function M.nowMs()
+	if type(noctalia) == "table" and type(noctalia.nowMs) == "function" then
+		local ok, val = pcall(noctalia.nowMs)
+		local n = ok and tonumber(val) or nil
+		if n and n > 0 and n == n then
+			return n
+		end
+	end
+	return os.time() * 1000
+end
+
 function M.urlEncode(str)
 	local s = tostring(str or "")
 	return (s:gsub("([^%w%-%._~])", function(c)

@@ -38,13 +38,7 @@ local function getEffectiveNowMs(nowMs)
 	if type(nowMs) == "number" and nowMs > 0 and nowMs == nowMs then
 		return nowMs
 	end
-	if type(noctalia) == "table" and type(noctalia.nowMs) == "function" then
-		local ok, val = pcall(noctalia.nowMs)
-		if ok and type(val) == "number" and val > 0 and val == val then
-			return val
-		end
-	end
-	return os.time() * 1000
+	return TimeUtil.nowMs()
 end
 
 local function normalizeSlug(raw)

@@ -57,15 +57,7 @@ local state = {
 	cachedTodayView = nil,
 }
 
-local function getNowMs()
-	if type(noctalia.nowMs) == "function" then
-		local t = tonumber(noctalia.nowMs())
-		if t then
-			return t
-		end
-	end
-	return os.time() * 1000
-end
+local getNowMs = TimeUtil.nowMs
 
 local function recordError(source, err, fallbackMessage)
 	local errTbl = type(err) == "table" and err or {}

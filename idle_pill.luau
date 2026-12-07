@@ -39,21 +39,11 @@ local function formatNextTitle(rawTitle)
 	return truncated
 end
 
-local function getNowMs()
-	if type(noctalia) == "table" and type(noctalia.nowMs) == "function" then
-		local t = tonumber(noctalia.nowMs())
-		if t and t > 0 and t == t then
-			return t
-		end
-	end
-	return os.time() * 1000
-end
-
 local function renderPill()
 	local colors = UiShared.themeColors()
 	local today = (type(snapshot) == "table" and type(snapshot.today) == "table") and snapshot.today or {}
 	local queued = type(today.queued) == "table" and today.queued or {}
-	local topTask = DayView.findNextActionableTask(queued, getNowMs())
+	local topTask = DayView.findNextActionableTask(queued, TimeUtil.nowMs())
 	local topTaskId = (topTask ~= nil and topTask.id ~= nil) and tostring(topTask.id) or nil
 
 	local pillText = (topTask ~= nil) and formatNextTitle(topTask.title) or "No tasks queued"

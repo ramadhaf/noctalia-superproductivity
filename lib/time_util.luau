@@ -284,7 +284,7 @@ function M.nowMs()
 	if type(noctalia) == "table" and type(noctalia.nowMs) == "function" then
 		local ok, val = pcall(noctalia.nowMs)
 		local n = ok and tonumber(val) or nil
-		if n and n > 0 and n == n then
+		if n and n > 0 and n == n and n < math.huge then
 			return n
 		end
 	end

@@ -340,3 +340,29 @@ test("Idle Pill (Service): suppresses idle_pill when all Today queued tasks are 
     assert(#_test_host.layerCalls.shown == 2, "must show idle_pill when an unscheduled task is queued alongside a future task")
   `);
 });
+
+test("Security Hardening: rejects non-finite dueWithTime (inf/1e500) and non-finite nowMs values", () => {
+  runNoctaliaLua(`
+    local DayView = require("./lib/day_view.luau")
+    local TimeUtil = require("./lib/time_util.luau")
+
+    local todayStr = os.date("%Y-%m-%d")
+    local baseMs = 1700000000000
+
+    assert(DayView.isFutureScheduled({ dueWithTime = "inf" }, baseMs) == false, "string 'inf' dueWithTime must not be treated as future-scheduled")
+    assert(DayView.isFutureScheduled({ dueWithTime = math.huge }, baseMs) == false, "math.huge dueWithTime must not be treated as future-scheduled")
+    assert(DayView.isFutureScheduled({ dueWithTime = baseMs + 60000 }, math.huge) == false, "math.huge nowMs must be rejected")
+
+    local todayView = DayView.buildTodayAndYesterday({
+      { id = "t-inf", title = "Inf task", dueDay = todayStr, dueWithTime = "inf", isDone = false },
+      { id = "t-ovr", title = "Overflow task", dueDay = todayStr, dueWithTime = "1e500", isDone = false },
+    }, nil, 0, todayStr, {}, "default")
+    assert(#todayView.queued == 2, "expected 2 queued tasks")
+    assert(todayView.queued[1].dueWithTime == nil, "string 'inf' dueWithTime must be normalized to nil, got: " .. tostring(todayView.queued[1].dueWithTime))
+    assert(todayView.queued[2].dueWithTime == nil, "overflow '1e500' dueWithTime must be normalized to nil, got: " .. tostring(todayView.queued[2].dueWithTime))
+
+    _test_host.nowMs = math.huge
+    local fallbackNow = TimeUtil.nowMs()
+    assert(fallbackNow > 0 and fallbackNow < math.huge, "TimeUtil.nowMs() must fall back to finite epoch ms when noctalia.nowMs returns math.huge")
+  `);
+});

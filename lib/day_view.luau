@@ -173,11 +173,11 @@ function M.isFutureScheduled(task, nowMs)
 		return false
 	end
 	local dueMs = tonumber(task.dueWithTime)
-	if not dueMs or dueMs <= 0 or dueMs ~= dueMs then
+	if not dueMs or dueMs <= 0 or dueMs ~= dueMs or dueMs >= math.huge then
 		return false
 	end
 	local now = tonumber(nowMs)
-	if not now or now <= 0 or now ~= now then
+	if not now or now <= 0 or now ~= now or now >= math.huge then
 		return false
 	end
 	return dueMs > now
@@ -399,7 +399,7 @@ local function buildDayFromIndex(dayKey, targetDate, targetStartMs, matched, ind
 		local isDone = task.isDone == true
 		local subtasks, subtaskTotal, subtaskDone = resolveTaskSubtasks(task, idStr, not isDone)
 		local dueWithTime = tonumber(task.dueWithTime)
-		if not dueWithTime or dueWithTime <= 0 or dueWithTime ~= dueWithTime then
+		if not dueWithTime or dueWithTime <= 0 or dueWithTime ~= dueWithTime or dueWithTime >= math.huge then
 			dueWithTime = nil
 		end
 

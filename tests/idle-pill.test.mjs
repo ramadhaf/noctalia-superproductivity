@@ -102,6 +102,25 @@ test("Dynamic Island Scheduled-Alert Pill behavioral: handles nil/empty snapshot
       return n.kind == "glyph" and n.props.name == "bell"
     end)
     assert(#bellGlyphs == 1, "expected leading 'bell' glyph for scheduled alert notification")
+    assert(tree.props.fill == "surface_container", "idle pill capsule fill must be semantic role surface_container")
+    assert(tree.props.border == "outline_variant", "idle pill capsule border must be semantic role outline_variant")
+    assert(tree.props.borderWidth == 1, "idle pill capsule must set borderWidth = 1")
+
+    local function assertNoHexColors(node)
+      if type(node) ~= "table" then return end
+      if type(node.props) == "table" then
+        for _, propName in ipairs({ "color", "fill", "border", "track" }) do
+          local v = node.props[propName]
+          if v ~= nil then
+            assert(type(v) == "string" and not v:match("^#"), "idle pill prop " .. propName .. " must be a semantic role name, got: " .. tostring(v))
+          end
+        end
+      end
+      for _, child in ipairs(node.children or {}) do
+        assertNoHexColors(child)
+      end
+    end
+    assertNoHexColors(tree)
 
     local pillTexts = findNodes(innerRow, function(n)
       return n.kind == "label" and n.props.key == "pill-text"

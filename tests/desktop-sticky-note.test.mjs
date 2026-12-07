@@ -212,7 +212,38 @@ test("Desktop Sticky Note (Startup): renders immediately once when snapshot_json
     dofile(arg[1] .. "/desktop_widget.luau")
     assert(_test_host.desktopWidget.renderCount == 1, "pre-populated startup must render exactly once")
     assert(_test_host.desktopWidget.wantsSecondTicks == true, "pre-populated active snapshot must enable second ticks")
-    assert(findByKey(_test_host.desktopWidget.lastTree, "active-callout") ~= nil, "active callout must render on startup")
-    assert(findByKey(_test_host.desktopWidget.lastTree, "row-1") ~= nil, "missing item.id must fall back to row index key")
+    local root = _test_host.desktopWidget.lastTree
+    assert(root.props.key == "sticky-note-card", "root must be sticky-note-card")
+    assert(root.props.fill == "surface_container", "sticky-note-card fill must be semantic role surface_container")
+    assert(root.props.border == "outline_variant", "sticky-note-card border must be semantic role outline_variant")
+    assert(root.props.borderWidth == 1, "sticky-note-card must set borderWidth = 1")
+
+    local callout = findByKey(root, "active-callout")
+    assert(callout ~= nil, "active callout must render on startup")
+    assert(callout.props.fill == "primary_container", "active-callout fill must be semantic role primary_container")
+    for _, child in ipairs(callout.children or {}) do
+      if child.kind == "glyph" or child.kind == "label" then
+        assert(child.props.color == "on_primary_container", "active-callout foreground must use on_primary_container, got: " .. tostring(child.props.color))
+      end
+    end
+
+    -- Walk entire rendered tree and verify zero frozen hex colors exist in any style prop
+    local function assertNoHexColors(node)
+      if type(node) ~= "table" then return end
+      if type(node.props) == "table" then
+        for _, propName in ipairs({ "color", "fill", "border", "track" }) do
+          local v = node.props[propName]
+          if v ~= nil then
+            assert(type(v) == "string" and not v:match("^#"), "prop " .. propName .. " must be a semantic role name, got: " .. tostring(v))
+          end
+        end
+      end
+      for _, child in ipairs(node.children or {}) do
+        assertNoHexColors(child)
+      end
+    end
+    assertNoHexColors(root)
+
+    assert(findByKey(root, "row-1") ~= nil, "missing item.id must fall back to row index key")
   `);
 });

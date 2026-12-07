@@ -4,8 +4,8 @@
 -- background from service.luau via noctalia.state("snapshot_json").
 -- Uses standard Lua/Luau-compatible syntax for Noctalia's Luau VM and local Lua behavioral tests.
 -- Sources:
---   https://docs.noctalia.dev/development/plugins/declarative-ui (desktopWidget.render, setWantsSecondTicks, ui.*)
---   https://docs.noctalia.dev/development/plugins/runtime-api (noctalia.state, noctalia.getColor >= plugin_api 31)
+--   https://docs.noctalia.dev/development/plugins/declarative-ui (desktopWidget.render, setWantsSecondTicks, ui.*, semantic color roles)
+--   https://docs.noctalia.dev/development/plugins/runtime-api (noctalia.state)
 
 local TimeUtil = require("./lib/time_util.luau")
 local UiShared = require("./lib/ui_shared.luau")
@@ -51,7 +51,7 @@ local function buildActiveCallout(colors, active, deltaMs)
 		align = "center",
 		fill = colors.primaryContainer,
 	}, {
-		ui.glyph({ name = "player-play", size = 13, color = colors.primary }),
+		ui.glyph({ name = "player-play", size = 13, color = colors.onPrimaryContainer }),
 		ui.label({
 			text = displayTitle,
 			fontSize = 12,
@@ -64,7 +64,7 @@ local function buildActiveCallout(colors, active, deltaMs)
 			text = clockStr,
 			fontSize = 12,
 			fontWeight = "bold",
-			color = colors.primary,
+			color = colors.onPrimaryContainer,
 		}),
 	})
 end
@@ -229,6 +229,7 @@ local function renderStickyNote()
 		radius = 12,
 		fill = colors.surfaceCard,
 		border = colors.outline,
+		borderWidth = 1,
 	}, children))
 end
 

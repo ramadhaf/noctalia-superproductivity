@@ -6,8 +6,8 @@
 --   - Scrollable task list with Start/Stop and Complete/Reopen actions
 -- Uses standard Lua/Luau-compatible syntax for Noctalia's Luau VM and local Lua behavioral tests.
 -- Sources:
---   https://docs.noctalia.dev/development/plugins/declarative-ui (panel.render, ui.*, uncontrolled ui.input, key prop)
---   https://docs.noctalia.dev/development/plugins/runtime-api (noctalia.state, noctalia.getColor >= plugin_api 31)
+--   https://docs.noctalia.dev/development/plugins/declarative-ui (panel.render, ui.*, semantic color roles, uncontrolled ui.input, key prop)
+--   https://docs.noctalia.dev/development/plugins/runtime-api (noctalia.state)
 
 local ErrorLog = require("./lib/error_log.luau")
 local PanelDiagnostics = require("./lib/panel_diagnostics.luau")
@@ -588,7 +588,7 @@ renderPanel = function()
 			align = "center",
 			fill = colors.errorContainer,
 		}, {
-			ui.label({ text = cleanLastError, color = colors.error, fontSize = 12, flexGrow = 1 }),
+			ui.label({ text = cleanLastError, color = colors.onErrorContainer, fontSize = 12, flexGrow = 1 }),
 			ui.button({
 				key = "error-strip-copy",
 				glyph = "copy",

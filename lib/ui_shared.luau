@@ -1,7 +1,9 @@
 --!nonstrict
--- Shared UI helpers for Noctalia v5 UI entrypoints (panel, bar widget, desktop sticky note).
--- Provides bounded snapshot decoding, Material theme color resolution, and live elapsed-delta calculation.
+-- Shared UI helpers for Noctalia v5 UI entrypoints (panel, bar widget, desktop sticky note, idle pill).
+-- Provides bounded snapshot decoding, live semantic Noctalia color roles, and live elapsed-delta calculation.
 -- Uses standard Lua/Luau-compatible syntax for Noctalia's Luau VM and local Lua behavioral tests.
+-- Sources:
+--   https://docs.noctalia.dev/development/plugins/declarative-ui (semantic color role names)
 
 local M = {}
 
@@ -25,23 +27,24 @@ function M.decodeSnapshot(raw)
 	return nil
 end
 
+-- Returns semantic Noctalia v5 lowercase snake_case color role names (requires plugin_api >= 43).
+-- Passing role names directly to declarative ui.* props (fill, border, color, track) allows
+-- Noctalia's declarative UI engine to resolve active theme colors and live-update retained trees
+-- automatically whenever the user switches color schemes, dark/light mode, or wallpaper palettes.
 function M.themeColors()
-	local primary = noctalia.getColor("primary")
-	local surface = noctalia.getColor("surface")
-	local onSurface = noctalia.getColor("on_surface")
-	local errorCol = noctalia.getColor("error")
 	return {
-		primary = primary,
-		primaryContainer = noctalia.getColor("primary_container") or surface,
-		onPrimaryContainer = noctalia.getColor("on_primary_container") or onSurface,
-		surface = surface,
-		surfaceCard = noctalia.getColor("surface_container") or surface,
-		surfaceHigh = noctalia.getColor("surface_container_high") or surface,
-		outline = noctalia.getColor("outline_variant") or onSurface,
-		onSurface = onSurface,
-		onSurfaceMuted = noctalia.getColor("on_surface_variant") or onSurface,
-		error = errorCol,
-		errorContainer = noctalia.getColor("error_container") or surface,
+		primary = "primary",
+		primaryContainer = "primary_container",
+		onPrimaryContainer = "on_primary_container",
+		surface = "surface",
+		surfaceCard = "surface_container",
+		surfaceHigh = "surface_container_high",
+		outline = "outline_variant",
+		onSurface = "on_surface",
+		onSurfaceMuted = "on_surface_variant",
+		error = "error",
+		errorContainer = "error_container",
+		onErrorContainer = "on_error_container",
 	}
 end
 

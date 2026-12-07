@@ -5,8 +5,8 @@
 -- actions over layer_cmd_json.
 -- Uses standard Lua/Luau-compatible syntax for Noctalia's Luau VM and local Lua behavioral tests.
 -- Sources:
---   https://docs.noctalia.dev/development/plugins/declarative-ui (layer.render, ui.*)
---   https://docs.noctalia.dev/development/plugins/runtime-api (noctalia.state, noctalia.getColor >= plugin_api 31)
+--   https://docs.noctalia.dev/development/plugins/declarative-ui (layer.render, ui.*, semantic color roles)
+--   https://docs.noctalia.dev/development/plugins/runtime-api (noctalia.state)
 
 local ErrorLog = require("./lib/error_log.luau")
 local TimeUtil = require("./lib/time_util.luau")

@@ -879,7 +879,8 @@ test("Cockpit Task 4 (Task Rows & Drawer): progress bars, tag chips, single-row 
     -- Progress bar uses error color when over-estimate, and tag chip renders
     local prog = findByKey(_test_host.panel.lastTree, "progress-t1")
     assert(prog ~= nil and prog.kind == "progress", "expected per-task progress bar for t1")
-    assert(prog.props.fill == noctalia.getColor("error"), "over-estimate progress bar must use error color")
+    assert(prog.props.fill == "error", "over-estimate progress bar must use semantic error role")
+    assert(prog.props.track == "surface_container_high", "progress bar track must use semantic surface_container_high role")
     assert(findByKey(_test_host.panel.lastTree, "tag-chip-t1-w1") ~= nil, "expected inline tag chip for t1")
 
     -- Expand t1 -> drawer appears with subtask, defer, and delete
@@ -1073,9 +1074,31 @@ test("Shared UI (UiShared, Panel, Widget): enforces 512KB snapshot cap and sanit
     local okSnap = UiShared.decodeSnapshot('{"connected":true}')
     assert(type(okSnap) == "table" and okSnap.connected == true)
 
-    -- themeColors provides all standard roles
+    -- themeColors provides live semantic Noctalia v5 role names (never frozen #RRGGBB hex strings)
+    local origGetColor = noctalia.getColor
+    noctalia.getColor = function() return nil end
     local colors = UiShared.themeColors()
-    assert(colors.primary == "#3daee9" and colors.error == "#f38ba8" and colors.surfaceCard ~= nil)
+    local colors2 = UiShared.themeColors()
+    noctalia.getColor = origGetColor
+    assert(colors ~= colors2, "themeColors must return a fresh table per call")
+    local expectedRoles = {
+      primary = "primary",
+      primaryContainer = "primary_container",
+      onPrimaryContainer = "on_primary_container",
+      surface = "surface",
+      surfaceCard = "surface_container",
+      surfaceHigh = "surface_container_high",
+      outline = "outline_variant",
+      onSurface = "on_surface",
+      onSurfaceMuted = "on_surface_variant",
+      error = "error",
+      errorContainer = "error_container",
+      onErrorContainer = "on_error_container",
+    }
+    for k, expectedRole in pairs(expectedRoles) do
+      assert(colors[k] == expectedRole, "themeColors." .. k .. " must be semantic role '" .. expectedRole .. "', got: " .. tostring(colors[k]))
+      assert(not tostring(colors[k]):match("^#"), "themeColors." .. k .. " must not be a frozen hex color")
+    end
 
     -- computeLiveDeltaMs returns 0 when disconnected or no activeTask
     assert(UiShared.computeLiveDeltaMs({ connected = false, activeTask = { id = "t1" }, polledAtMs = 0 }) == 0)
@@ -1119,6 +1142,44 @@ test("Shared UI (UiShared, Panel, Widget): enforces 512KB snapshot cap and sanit
     noctalia.state.set("snapshot_json", string.rep(" ", 530000))
     local textsAfterOversize = table.concat(collectText(_test_host.panel.lastTree), " | ")
     assert(textsAfterOversize:find("API error line2", 1, true) ~= nil, "panel must preserve prior state on oversized snapshot_json")
+
+    -- Connected panel with lastError must render error-strip with semantic roles and zero frozen hex colors
+    local function findByKey(node, key)
+      if type(node) ~= "table" then return nil end
+      if type(node.props) == "table" and node.props.key == key then return node end
+      for _, child in ipairs(node.children or {}) do
+        local found = findByKey(child, key)
+        if found then return found end
+      end
+      return nil
+    end
+    local function assertNoHexColors(node)
+      if type(node) ~= "table" then return end
+      if type(node.props) == "table" then
+        for _, propName in ipairs({ "color", "fill", "border", "track" }) do
+          local v = node.props[propName]
+          if v ~= nil then
+            assert(type(v) == "string" and not v:match("^#"), "panel prop " .. propName .. " must be a semantic role name, got: " .. tostring(v))
+          end
+        end
+      end
+      for _, child in ipairs(node.children or {}) do
+        assertNoHexColors(child)
+      end
+    end
+
+    noctalia.state.set("snapshot_json", noctalia.json.encode({
+      connected = true,
+      lastError = "Transient warning",
+      polledAtMs = os.time() * 1000,
+      today = { queued = {}, done = {}, queuedCount = 0, doneCount = 0, loggedTotalMs = 0, remainingMs = 0, availableTags = {} },
+      yesterday = { queued = {}, done = {}, queuedCount = 0, doneCount = 0, loggedTotalMs = 0, remainingMs = 0, availableTags = {} },
+    }))
+    local errStrip = findByKey(_test_host.panel.lastTree, "error-strip")
+    assert(errStrip ~= nil, "expected error-strip when connected with lastError")
+    assert(errStrip.props.fill == "error_container", "error-strip fill must be error_container")
+    assert(errStrip.children[1].props.color == "on_error_container", "error-strip label must use on_error_container, got: " .. tostring(errStrip.children[1].props.color))
+    assertNoHexColors(_test_host.panel.lastTree)
   `);
 });
 

@@ -7,6 +7,7 @@
 --   https://docs.noctalia.dev/development/plugins/declarative-ui (layer.render, ui.*)
 --   https://docs.noctalia.dev/development/plugins/runtime-api (noctalia.state, noctalia.getColor >= plugin_api 31)
 
+local DayView = require("./lib/day_view.luau")
 local ErrorLog = require("./lib/error_log.luau")
 local TimeUtil = require("./lib/time_util.luau")
 local UiShared = require("./lib/ui_shared.luau")
@@ -38,11 +39,21 @@ local function formatNextTitle(rawTitle)
 	return truncated
 end
 
+local function getNowMs()
+	if type(noctalia) == "table" and type(noctalia.nowMs) == "function" then
+		local t = tonumber(noctalia.nowMs())
+		if t and t > 0 and t == t then
+			return t
+		end
+	end
+	return os.time() * 1000
+end
+
 local function renderPill()
 	local colors = UiShared.themeColors()
 	local today = (type(snapshot) == "table" and type(snapshot.today) == "table") and snapshot.today or {}
 	local queued = type(today.queued) == "table" and today.queued or {}
-	local topTask = type(queued[1]) == "table" and queued[1] or nil
+	local topTask = DayView.findNextActionableTask(queued, getNowMs())
 	local topTaskId = (topTask ~= nil and topTask.id ~= nil) and tostring(topTask.id) or nil
 
 	local pillText = (topTask ~= nil) and formatNextTitle(topTask.title) or "No tasks queued"

@@ -168,6 +168,33 @@ function M.isTaskOverdue(task, todayDateStr, todayStartMs)
 	return due ~= "" and due < todayDateStr
 end
 
+function M.isFutureScheduled(task, nowMs)
+	if type(task) ~= "table" then
+		return false
+	end
+	local dueMs = tonumber(task.dueWithTime)
+	if not dueMs or dueMs <= 0 or dueMs ~= dueMs then
+		return false
+	end
+	local now = tonumber(nowMs)
+	if not now or now <= 0 or now ~= now then
+		return false
+	end
+	return dueMs > now
+end
+
+function M.findNextActionableTask(queued, nowMs)
+	if type(queued) ~= "table" then
+		return nil
+	end
+	for _, task in ipairs(queued) do
+		if type(task) == "table" and not M.isFutureScheduled(task, nowMs) then
+			return task
+		end
+	end
+	return nil
+end
+
 local function isTaskForToday(task, activeTaskId, todayDateStr, todayStartMs, todayEndMs)
 	if type(task) ~= "table" or not task.id then
 		return false
@@ -371,6 +398,10 @@ local function buildDayFromIndex(dayKey, targetDate, targetStartMs, matched, ind
 
 		local isDone = task.isDone == true
 		local subtasks, subtaskTotal, subtaskDone = resolveTaskSubtasks(task, idStr, not isDone)
+		local dueWithTime = tonumber(task.dueWithTime)
+		if not dueWithTime or dueWithTime <= 0 or dueWithTime ~= dueWithTime then
+			dueWithTime = nil
+		end
 
 		local item = {
 			id = idStr,
@@ -379,6 +410,7 @@ local function buildDayFromIndex(dayKey, targetDate, targetStartMs, matched, ind
 			isActive = isActive,
 			isOverdue = (dayKey == "today") and M.isTaskOverdue(task, today, targetStartMs) or false,
 			dueDay = (type(task.dueDay) == "string" and task.dueDay ~= "") and task.dueDay or "",
+			dueWithTime = dueWithTime,
 			timeSpent = spentMs,
 			timeEstimate = estMs,
 			progress = progress,

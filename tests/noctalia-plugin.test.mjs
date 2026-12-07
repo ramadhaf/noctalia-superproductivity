@@ -2513,22 +2513,22 @@ test("Fingerprint Skip (Service): skips unchanged snapshot_json republish while 
     assert(publishCount == 1, "identical poll must skip snapshot_json republish, got: " .. tostring(publishCount))
     assert(#_test_host.notifyCalls == 1, "due-time alert must still fire on skipped poll, got: " .. tostring(#_test_host.notifyCalls))
 
-    -- Consecutive identical poll 10 minutes after baseMs: must NOT republish snapshot_json,
+    -- Consecutive identical poll 10 minutes after dueAtMs: must NOT republish snapshot_json,
     -- YET must still trigger idle_pill!
-    _test_host.nowMs = baseMs + 10 * 60000
+    _test_host.nowMs = dueAtMs + 10 * 60000
     update()
     assert(publishCount == 1, "second identical poll must still skip snapshot_json republish, got: " .. tostring(publishCount))
     assert(#_test_host.layerCalls.shown == 1 and _test_host.layerCalls.shown[1] == "idle_pill", "idle_pill must still fire on skipped poll")
 
     -- Task change (timeSpent changes) immediately republishes
     tasks[1].timeSpent = 60000
-    _test_host.nowMs = baseMs + 11 * 60000
+    _test_host.nowMs = dueAtMs + 11 * 60000
     update()
     assert(publishCount == 2, "task change must immediately republish snapshot_json, got: " .. tostring(publishCount))
 
     -- Active task change immediately republishes
     currentTask = { id = "t1", title = "Focus task", timeSpent = 60000, timeEstimate = 1800000 }
-    _test_host.nowMs = baseMs + 12 * 60000
+    _test_host.nowMs = dueAtMs + 12 * 60000
     update()
     assert(publishCount == 3, "activeTask change must immediately republish snapshot_json, got: " .. tostring(publishCount))
 
@@ -2543,7 +2543,7 @@ test("Fingerprint Skip (Service): skips unchanged snapshot_json republish while 
 
     -- Going offline (error log + connected change) immediately republishes
     healthy = false
-    _test_host.nowMs = baseMs + 13 * 60000
+    _test_host.nowMs = dueAtMs + 13 * 60000
     update()
     assert(publishCount == 5, "offline error must immediately republish snapshot_json, got: " .. tostring(publishCount))
 

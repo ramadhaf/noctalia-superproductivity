@@ -184,3 +184,159 @@ test("Dynamic Island Idle Pill behavioral: handles nil/empty snapshot_json safel
     assert(#emptyDismissBtns == 1, "Dismiss button must remain available when queue is empty")
   `);
 });
+
+test("Dynamic Island Idle Pill behavioral: skips future-scheduled tasks (dueWithTime > now) and renders the first actionable task", () => {
+  runNoctaliaLua(`
+    local function findNodes(node, predicate, acc)
+      acc = acc or {}
+      if type(node) ~= "table" then return acc end
+      if predicate(node) then table.insert(acc, node) end
+      if type(node.children) == "table" then
+        for _, child in ipairs(node.children) do
+          findNodes(child, predicate, acc)
+        end
+      end
+      return acc
+    end
+
+    local function findLabelTexts(tree)
+      local labels = findNodes(tree, function(n) return n.kind == "label" end)
+      local texts = {}
+      for _, l in ipairs(labels) do
+        table.insert(texts, tostring(l.props.text or ""))
+      end
+      return table.concat(texts, " | ")
+    end
+
+    local baseMs = 1700000000000
+    _G._test_host.nowMs = baseMs
+    require("./idle_pill.luau")
+
+    -- 1. First task is scheduled 10 hours in the future; second task is unscheduled -> must pick second task
+    local mixedSnap = {
+      connected = true,
+      polledAtMs = baseMs,
+      today = {
+        queuedCount = 2,
+        queued = {
+          { id = "task-future", title = "buat teh", dueWithTime = baseMs + 10 * 3600000 },
+          { id = "task-now", title = "Write report" },
+        },
+      },
+    }
+    noctalia.state.set("snapshot_json", noctalia.json.encode(mixedSnap))
+    local mixedTree = _G._test_host.layer.lastTree
+    local mixedText = findLabelTexts(mixedTree)
+    assert(mixedText:find("buat teh", 1, true) == nil, "must skip future-scheduled task: " .. mixedText)
+    assert(mixedText:find("Write report", 1, true) ~= nil, "expected actionable fallback task 'Write report', got: " .. mixedText)
+    local startBtns = findNodes(mixedTree, function(n) return n.kind == "button" and n.props.key == "pill-start" end)
+    assert(#startBtns == 1, "expected Start button for actionable task")
+    startBtns[1].props.onClick()
+    local cmd = noctalia.json.decode(noctalia.state.get("layer_cmd_json"))
+    assert(cmd.taskId == "task-now", "Start must target actionable task-now, got: " .. tostring(cmd.taskId))
+
+    -- 2. All queued tasks are scheduled in the future -> renders 'No tasks queued' without Start/Done buttons
+    local futureOnlySnap = {
+      connected = true,
+      polledAtMs = baseMs,
+      today = {
+        queuedCount = 1,
+        queued = {
+          { id = "task-future", title = "buat teh", dueWithTime = baseMs + 10 * 3600000 },
+        },
+      },
+    }
+    noctalia.state.set("snapshot_json", noctalia.json.encode(futureOnlySnap))
+    local futureTree = _G._test_host.layer.lastTree
+    local futureText = findLabelTexts(futureTree)
+    assert(futureText:find("No tasks queued", 1, true) ~= nil, "expected 'No tasks queued' when all tasks are future-scheduled, got: " .. futureText)
+    local futureStartBtns = findNodes(futureTree, function(n) return n.kind == "button" and n.props.key == "pill-start" end)
+    assert(#futureStartBtns == 0, "Start button must be omitted when all queued tasks are future-scheduled")
+
+    -- 3. Once nowMs reaches dueWithTime, task becomes actionable and appears in the pill
+    _G._test_host.nowMs = baseMs + 10 * 3600000
+    onOpen(nil)
+    local dueTree = _G._test_host.layer.lastTree
+    local dueText = findLabelTexts(dueTree)
+    assert(dueText:find("buat teh", 1, true) ~= nil, "expected task once dueWithTime is reached, got: " .. dueText)
+
+    -- 4. Malformed or non-positive dueWithTime values are treated as unscheduled (actionable)
+    local badDueSnap = {
+      connected = true,
+      polledAtMs = baseMs,
+      today = {
+        queuedCount = 2,
+        queued = {
+          { id = "task-zero", title = "Zero due task", dueWithTime = 0 },
+          { id = "task-bad", title = "Bad due task", dueWithTime = "not-a-number" },
+        },
+      },
+    }
+    noctalia.state.set("snapshot_json", noctalia.json.encode(badDueSnap))
+    local badDueText = findLabelTexts(_G._test_host.layer.lastTree)
+    assert(badDueText:find("Zero due task", 1, true) ~= nil, "non-positive dueWithTime must remain actionable, got: " .. badDueText)
+  `);
+});
+
+test("Idle Pill (Service): suppresses idle_pill when all Today queued tasks are future-scheduled (dueWithTime > now) and fires once due", () => {
+  runNoctaliaLua(`
+    local todayStr = os.date("%Y-%m-%d")
+    local y, m, d = todayStr:match("^(%d%d%d%d)%-(%d%d)%-(%d%d)$")
+    local startOfTodayMs = os.time({ year = tonumber(y), month = tonumber(m), day = tonumber(d), hour = 7, min = 0, sec = 0 }) * 1000
+    local tenHoursLaterMs = startOfTodayMs + 10 * 3600000
+
+    _test_host.nowMs = startOfTodayMs
+    _test_host.config.api_url = "http://127.0.0.1:3876"
+    _test_host.config.api_token = "tok-future-idle"
+    _test_host.config.idle_alert_min = 15
+    _test_host.config.idle_alert_repeat_min = 30
+
+    local tasks = {
+      { id = "t-tea", title = "buat teh", dueWithTime = tenHoursLaterMs, isDone = false },
+    }
+
+    _test_host.httpHandler = function(req)
+      if req.url:find("/health", 1, true) then
+        return { ok = true, status = 200, body = '{"ok":true}' }
+      elseif req.url:find("/task-control/current", 1, true) then
+        return { ok = true, status = 200, body = "null" }
+      elseif req.url:find("/tasks", 1, true) then
+        return { ok = true, status = 200, body = noctalia.json.encode(tasks) }
+      elseif req.url:find("/tags", 1, true) then
+        return { ok = true, status = 200, body = "[]" }
+      end
+      return { ok = true, status = 200, body = "{}" }
+    end
+
+    assert(loadfile(arg[1] .. "/service.luau"))()
+
+    -- Snapshot preserves dueWithTime on queued item
+    local snap = noctalia.json.decode(noctalia.state.get("snapshot_json"))
+    assert(snap.today.queuedCount == 1, "future task today should still be in today.queued")
+    assert(snap.today.queued[1].dueWithTime == tenHoursLaterMs, "queued item must preserve dueWithTime")
+
+    -- Even after 2 hours idle while task is still 8 hours in the future, idle_pill must NOT show
+    _test_host.nowMs = startOfTodayMs + 2 * 3600000
+    update()
+    assert(#_test_host.layerCalls.shown == 0, "must not show idle_pill when only future-scheduled tasks exist, got: " .. tostring(#_test_host.layerCalls.shown))
+
+    -- At exact scheduled time (10h later), idle timer starts -> not shown yet
+    _test_host.nowMs = tenHoursLaterMs
+    update()
+    assert(#_test_host.layerCalls.shown == 0, "must wait idle_alert_min after task becomes due")
+
+    -- 15 minutes after scheduled time -> idle_pill shows!
+    _test_host.nowMs = tenHoursLaterMs + 15 * 60000
+    update()
+    assert(#_test_host.layerCalls.shown == 1 and _test_host.layerCalls.shown[1] == "idle_pill", "must show idle_pill 15m after scheduled task becomes due")
+
+    -- If another unscheduled task exists alongside a future-scheduled task, idle_pill DOES show after 15m
+    tasks = {
+      { id = "t-future2", title = "Late evening task", dueWithTime = tenHoursLaterMs + 3 * 3600000, isDone = false },
+      { id = "t-unsched", title = "Do now", dueDay = todayStr, isDone = false },
+    }
+    _test_host.nowMs = tenHoursLaterMs + 50 * 60000
+    update()
+    assert(#_test_host.layerCalls.shown == 2, "must show idle_pill when an unscheduled task is queued alongside a future task")
+  `);
+});

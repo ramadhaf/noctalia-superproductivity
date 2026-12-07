@@ -156,8 +156,9 @@ local function hideIdlePill()
 end
 
 local function evaluateIdleAlert(nowMs, todayView)
-	local queuedCount = (type(todayView) == "table" and tonumber(todayView.queuedCount)) or 0
-	if not state.connected or state.activeTask ~= nil or queuedCount <= 0 then
+	local queued = (type(todayView) == "table" and type(todayView.queued) == "table") and todayView.queued or nil
+	local hasActionableTask = (queued ~= nil) and (DayView.findNextActionableTask(queued, nowMs) ~= nil)
+	if not state.connected or state.activeTask ~= nil or not hasActionableTask then
 		state.idleSinceMs = nil
 		state.lastIdleAlertMs = nil
 		if not state.idlePillManualTest then

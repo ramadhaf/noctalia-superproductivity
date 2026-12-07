@@ -2162,7 +2162,7 @@ test("Quick-Add Time (Task 5 — Service): passes nowMs to QuickAdd.parse for du
   runNoctaliaLua(`
     local baseMs = 1700000000000
     local dueAtMs = baseMs + 60000
-    local staleDueMs = baseMs - 6 * 60000
+    local staleDueMs = baseMs - 35 * 60000
     _test_host.nowMs = baseMs
     _test_host.config.api_url = "http://127.0.0.1:3876"
     _test_host.config.api_token = "tok-due-secret"
@@ -2193,7 +2193,7 @@ test("Quick-Add Time (Task 5 — Service): passes nowMs to QuickAdd.parse for du
     end
 
     assert(loadfile(arg[1] .. "/service.luau"))()
-    -- At baseMs: t-due is 1m in the future, t-stale is 6m past (>5m window), t-done is done -> 0 pills, 0 notifications
+    -- At baseMs: t-due is 1m in the future, t-stale is 35m past (>30m window), t-done is done -> 0 pills, 0 notifications
     assert(#_test_host.layerCalls.shown == 0, "must not fire before dueWithTime or for stale/done tasks, got: " .. tostring(#_test_host.layerCalls.shown))
     assert(#_test_host.notifyCalls == 0, "must never fire noctalia.notify for due alerts")
 
@@ -2542,5 +2542,99 @@ test("Fingerprint Skip (Service): skips unchanged snapshot_json republish while 
     local countBeforeSecondConfig = publishCount
     onConfigChanged()
     assert(publishCount == countBeforeSecondConfig + 1, "onConfigChanged must force republish even on identical data, got: " .. tostring(publishCount))
+  `);
+});
+
+test("Scheduled Alert Pill v2 (Service): reschedule auto-hide, FIFO queue with moreCount advancement, 10m snooze with auto-cancel, and 30m catch-up window", () => {
+  runNoctaliaLua(`
+    local todayStr = os.date("%Y-%m-%d")
+    local baseMs = 1700000000000
+    _test_host.nowMs = baseMs
+    _test_host.config.api_url = "http://127.0.0.1:3876"
+    _test_host.config.api_token = "tok-pill-v2"
+
+    local tasks = {
+      -- 35m old: outside 30m catch-up window -> must NOT fire
+      { id = "t-too-old", title = "Ancient task", dueDay = todayStr, dueWithTime = baseMs - 35 * 60000, isDone = false },
+      -- 20m old: inside 30m catch-up window -> must fire once on startup
+      { id = "t-catchup", title = "Missed after sleep", dueDay = todayStr, dueWithTime = baseMs - 20 * 60000, isDone = false },
+    }
+
+    _test_host.httpHandler = function(req)
+      if req.url:find("/health", 1, true) then
+        return { ok = true, status = 200, body = '{"ok":true}' }
+      elseif req.url:find("/task-control/current", 1, true) then
+        return { ok = true, status = 200, body = "null" }
+      elseif req.url:find("/tasks", 1, true) then
+        return { ok = true, status = 200, body = noctalia.json.encode(tasks) }
+      elseif req.url:find("/tags", 1, true) then
+        return { ok = true, status = 200, body = "[]" }
+      end
+      return { ok = true, status = 200, body = "{}" }
+    end
+
+    assert(loadfile(arg[1] .. "/service.luau"))()
+
+    -- 1. 30m catch-up window fired t-catchup (20m old) and skipped t-too-old (35m old)
+    assert(#_test_host.layerCalls.shown == 1, "expected 1 catch-up alert on startup, got: " .. tostring(#_test_host.layerCalls.shown))
+    assert(#_test_host.notifyCalls == 0, "must stay silent (zero noctalia.notify calls)")
+    local snap0 = noctalia.json.decode(noctalia.state.get("snapshot_json"))
+    assert(snap0.pillAlert ~= nil and snap0.pillAlert.id == "t-catchup", "expected t-catchup in pillAlert")
+    assert(snap0.pillAlert.moreCount == 0, "expected moreCount == 0, got: " .. tostring(snap0.pillAlert.moreCount))
+
+    -- 2. Rescheduling t-catchup externally to a future time auto-hides the pill immediately on next poll
+    tasks[2].dueWithTime = baseMs + 120 * 60000
+    _test_host.nowMs = baseMs + 10000
+    update()
+    assert(#_test_host.layerCalls.hidden == 1, "rescheduling alerted task must auto-hide pill")
+    local snapAfterResched = noctalia.json.decode(noctalia.state.get("snapshot_json"))
+    assert(snapAfterResched.pillAlert == nil, "rescheduled task must clear snapshot.pillAlert")
+
+    -- 3. FIFO queue: two tasks become due together (listed out of due order -> earliest dueWithTime first)
+    local dueEarlier = baseMs + 5 * 60000
+    local dueLater = baseMs + 6 * 60000
+    table.insert(tasks, { id = "t-second", title = "Second due", dueDay = todayStr, dueWithTime = dueLater, isDone = false })
+    table.insert(tasks, { id = "t-first", title = "First due", dueDay = todayStr, dueWithTime = dueEarlier, isDone = false })
+    _test_host.nowMs = dueLater
+    update()
+    local snapQ1 = noctalia.json.decode(noctalia.state.get("snapshot_json"))
+    assert(snapQ1.pillAlert ~= nil and snapQ1.pillAlert.id == "t-first", "FIFO queue must show earliest dueWithTime first, got: " .. tostring(snapQ1.pillAlert and snapQ1.pillAlert.id))
+    assert(snapQ1.pillAlert.moreCount == 1, "expected moreCount == 1 when 2 tasks queued, got: " .. tostring(snapQ1.pillAlert.moreCount))
+
+    -- Dismissing front alert advances to t-second WITHOUT hiding the pill layer
+    local hiddenBeforeAdvance = #_test_host.layerCalls.hidden
+    noctalia.state.set("layer_cmd_json", noctalia.json.encode({ sender = "layer", seq = 1, action = "dismiss_idle_pill" }))
+    assert(#_test_host.layerCalls.hidden == hiddenBeforeAdvance, "dismissing front alert while another is queued must keep pill open")
+    local snapQ2 = noctalia.json.decode(noctalia.state.get("snapshot_json"))
+    assert(snapQ2.pillAlert ~= nil and snapQ2.pillAlert.id == "t-second", "queue must advance to t-second, got: " .. tostring(snapQ2.pillAlert and snapQ2.pillAlert.id))
+    assert(snapQ2.pillAlert.moreCount == 0, "expected moreCount == 0 after advancing, got: " .. tostring(snapQ2.pillAlert.moreCount))
+
+    -- 4. Snoozing t-second hides pill (queue empty), stays silent at +9m, and re-surfaces at +10m
+    noctalia.state.set("layer_cmd_json", noctalia.json.encode({ sender = "layer", seq = 2, action = "snooze_idle_pill", taskId = "t-second" }))
+    assert(#_test_host.layerCalls.hidden == hiddenBeforeAdvance + 1, "snoozing last queued alert must hide pill")
+    local snapSnoozed = noctalia.json.decode(noctalia.state.get("snapshot_json"))
+    assert(snapSnoozed.pillAlert == nil, "snoozing last alert must clear pillAlert")
+
+    local shownBeforeWake = #_test_host.layerCalls.shown
+    _test_host.nowMs = dueLater + 9 * 60000
+    update()
+    assert(#_test_host.layerCalls.shown == shownBeforeWake, "snoozed alert must not wake before 10m")
+
+    _test_host.nowMs = dueLater + 10 * 60000
+    update()
+    assert(#_test_host.layerCalls.shown == shownBeforeWake + 1, "snoozed alert must wake at +10m")
+    local snapWoke = noctalia.json.decode(noctalia.state.get("snapshot_json"))
+    assert(snapWoke.pillAlert ~= nil and snapWoke.pillAlert.id == "t-second", "woken snooze must show t-second again")
+
+    -- 5. Snoozing t-second again and marking it done before +10m auto-cancels snooze
+    noctalia.state.set("layer_cmd_json", noctalia.json.encode({ sender = "layer", seq = 3, action = "snooze_idle_pill", taskId = "t-second" }))
+    local shownAfterSecondSnooze = #_test_host.layerCalls.shown
+    tasks[3].isDone = true
+    _test_host.nowMs = dueLater + 15 * 60000
+    update()
+    _test_host.nowMs = dueLater + 21 * 60000
+    update()
+    assert(#_test_host.layerCalls.shown == shownAfterSecondSnooze, "completing a snoozed task before wake must cancel snooze")
+    assert(#_test_host.notifyCalls == 0, "must remain completely silent (zero noctalia.notify calls)")
   `);
 });

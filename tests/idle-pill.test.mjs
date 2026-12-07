@@ -75,6 +75,7 @@ test("Dynamic Island Scheduled-Alert Pill behavioral: handles nil/empty snapshot
         id = "task-due-42",
         title = "Deploy\\nBearer super-secret-tok\\twith extra long details that should be truncated cleanly",
         scheduledTime = "14:30",
+        moreCount = 2,
       },
       today = {
         queuedCount = 2,
@@ -107,6 +108,11 @@ test("Dynamic Island Scheduled-Alert Pill behavioral: handles nil/empty snapshot
     end)
     assert(#pillTexts == 1, "expected pill-text label inside inner ui.row")
 
+    local moreBadges = findNodes(innerRow, function(n)
+      return n.kind == "label" and n.props.key == "pill-more" and n.props.text == "+2"
+    end)
+    assert(#moreBadges == 1, "expected '+2' pill-more badge when moreCount == 2")
+
     local allText = findLabelTexts(innerRow)
     assert(allText:find("Unrelated top queued task", 1, true) == nil, "must render pillAlert task, not arbitrary queued task: " .. allText)
     assert(allText:find("14:30 · Deploy ", 1, true) == 1, "expected scheduledTime prefix + title in pill-text: " .. allText)
@@ -126,6 +132,12 @@ test("Dynamic Island Scheduled-Alert Pill behavioral: handles nil/empty snapshot
     end)
     assert(#doneBtns == 1, "expected exactly 1 Mark done button with glyph='check' when pillAlert has an id")
     assert(type(doneBtns[1].props.onClick) == "function", "Mark done button must have onClick")
+
+    local snoozeBtns = findNodes(innerRow, function(n)
+      return n.kind == "button" and n.props.key == "pill-snooze" and n.props.glyph == "alarm-snooze" and n.props.tooltip == "Snooze 10m"
+    end)
+    assert(#snoozeBtns == 1, "expected exactly 1 Snooze button with glyph='alarm-snooze' when pillAlert has an id")
+    assert(type(snoozeBtns[1].props.onClick) == "function", "Snooze button must have onClick")
 
     local dismissBtns = findNodes(innerRow, function(n)
       return n.kind == "button" and n.props.key == "pill-dismiss" and n.props.glyph == "x" and n.props.tooltip == "Dismiss"
@@ -163,6 +175,14 @@ test("Dynamic Island Scheduled-Alert Pill behavioral: handles nil/empty snapshot
     assert(cmd3.action == "dismiss_idle_pill", "expected action == 'dismiss_idle_pill', got " .. tostring(cmd3.action))
     assert(type(cmd3.seq) == "number" and cmd3.seq > cmd2.seq, "expected incrementing seq")
 
+    snoozeBtns[1].props.onClick()
+    local rawCmd4 = noctalia.state.get("layer_cmd_json")
+    assert(type(rawCmd4) == "string" and rawCmd4 ~= "", "clicking Snooze must write layer_cmd_json")
+    local cmd4 = noctalia.json.decode(rawCmd4)
+    assert(cmd4.action == "snooze_idle_pill", "expected action == 'snooze_idle_pill', got " .. tostring(cmd4.action))
+    assert(cmd4.taskId == "task-due-42", "expected snooze taskId == 'task-due-42', got " .. tostring(cmd4.taskId))
+    assert(type(cmd4.seq) == "number" and cmd4.seq > cmd3.seq, "expected incrementing seq")
+
     -- 4. When pillAlert is nil, Start & Mark done buttons are omitted while Dismiss remains available
     local emptySnap = {
       connected = true,
@@ -199,7 +219,9 @@ test("Dynamic Island Scheduled-Alert Pill behavioral: handles nil/empty snapshot
     local previewText = findLabelTexts(previewTree)
     assert(previewText:find("15:00 · Test scheduled task", 1, true) ~= nil, "expected preview text with time, got: " .. previewText)
     assert(#findNodes(previewTree, function(n) return n.kind == "button" and n.props.key == "pill-start" end) == 0, "preview without id must omit Start")
+    assert(#findNodes(previewTree, function(n) return n.kind == "button" and n.props.key == "pill-snooze" end) == 0, "preview without id must omit Snooze")
     assert(#findNodes(previewTree, function(n) return n.kind == "button" and n.props.key == "pill-done" end) == 0, "preview without id must omit Mark done")
+    assert(#findNodes(previewTree, function(n) return n.kind == "label" and n.props.key == "pill-more" end) == 0, "pill-more badge must be omitted when moreCount is nil/0")
     assert(#findNodes(previewTree, function(n) return n.kind == "button" and n.props.key == "pill-dismiss" end) == 1, "preview without id must keep Dismiss")
   `);
 });

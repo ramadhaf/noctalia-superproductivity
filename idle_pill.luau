@@ -14,7 +14,7 @@ local UiShared = require("./lib/ui_shared.luau")
 
 local PILL_WIDTH = 420
 local PILL_RADIUS = 24
-local MAX_TITLE_CHARS = 36
+local MAX_TITLE_CHARS = 30
 
 local snapshot = nil
 local cmdSeq = os.time() * 1000
@@ -51,6 +51,7 @@ local function renderPill()
 	local alert = (type(snapshot) == "table" and type(snapshot.pillAlert) == "table") and snapshot.pillAlert or nil
 	local rawId = (alert ~= nil and alert.id ~= nil) and tostring(alert.id) or ""
 	local alertTaskId = (rawId ~= "") and rawId or nil
+	local moreCount = (alert ~= nil) and math.max(0, math.floor(tonumber(alert.moreCount) or 0)) or 0
 	local pillText = formatAlertText(alert)
 
 	local children = {
@@ -62,8 +63,22 @@ local function renderPill()
 			fontWeight = "bold",
 			color = colors.onSurface,
 		}),
-		ui.spacer({}),
 	}
+
+	if moreCount > 0 then
+		table.insert(
+			children,
+			ui.label({
+				key = "pill-more",
+				text = "+" .. tostring(moreCount),
+				fontSize = 11,
+				fontWeight = "bold",
+				color = colors.primary,
+			})
+		)
+	end
+
+	table.insert(children, ui.spacer({}))
 
 	if alertTaskId ~= nil then
 		table.insert(
@@ -76,6 +91,19 @@ local function renderPill()
 				controlSize = "sm",
 				onClick = function()
 					sendCommand({ action = "start", taskId = alertTaskId })
+				end,
+			})
+		)
+		table.insert(
+			children,
+			ui.button({
+				key = "pill-snooze",
+				glyph = "alarm-snooze",
+				tooltip = "Snooze 10m",
+				variant = "ghost",
+				controlSize = "sm",
+				onClick = function()
+					sendCommand({ action = "snooze_idle_pill", taskId = alertTaskId })
 				end,
 			})
 		)

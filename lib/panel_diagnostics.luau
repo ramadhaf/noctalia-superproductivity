@@ -1,5 +1,5 @@
 --!nonstrict
--- Error Log, poll/mutation telemetry strip, and connection probe card UI builders for panel.luau.
+-- Error Log, 2x2 telemetry metric tiles, and connection probe card UI builders for panel.luau.
 -- Uses standard Lua/Luau-compatible syntax for Noctalia's Luau VM and local Lua behavioral tests.
 
 local ErrorLog = require("./error_log.luau")
@@ -18,58 +18,81 @@ function M.isProbeRunning(diagnostics)
 		and diagnostics.probe.running == true
 end
 
+local function buildMetricTile(key, labelText, valueText, colors, valueColor)
+	return ui.column({
+		key = key,
+		gap = 2,
+		paddingH = 8,
+		paddingV = 6,
+		radius = 8,
+		flexGrow = 1,
+		fill = colors.surfaceCard,
+	}, {
+		ui.label({
+			text = labelText,
+			fontSize = 10,
+			color = colors.onSurfaceMuted,
+		}),
+		ui.label({
+			text = valueText,
+			fontSize = 11,
+			fontWeight = "bold",
+			color = valueColor or colors.onSurface,
+		}),
+	})
+end
+
 function M.buildTelemetryStrip(snapshot, colors)
 	if type(snapshot) ~= "table" or type(snapshot.diagnostics) ~= "table" then
 		return nil
 	end
 	local diag = snapshot.diagnostics
-	local parts = {}
 
+	local pollVal = "—"
 	if type(snapshot.polledAtMs) == "number" and snapshot.polledAtMs > 0 then
 		local ageSec = math.max(0, math.floor((os.time() * 1000 - snapshot.polledAtMs) / 1000))
-		local pollStr = "Last poll: " .. tostring(ageSec) .. "s ago"
+		pollVal = tostring(ageSec) .. "s ago"
 		if type(diag.lastPollDurationMs) == "number" then
-			pollStr = pollStr .. " (" .. tostring(math.max(0, math.floor(diag.lastPollDurationMs))) .. "ms)"
+			pollVal = pollVal .. " · " .. tostring(math.max(0, math.floor(diag.lastPollDurationMs))) .. "ms"
 		end
-		table.insert(parts, pollStr)
 	elseif type(diag.lastPollDurationMs) == "number" then
-		table.insert(parts, "Last poll: " .. tostring(math.max(0, math.floor(diag.lastPollDurationMs))) .. "ms")
+		pollVal = tostring(math.max(0, math.floor(diag.lastPollDurationMs))) .. "ms"
 	end
 
-	table.insert(parts, "Interval: " .. formatSeconds(diag.pollIntervalMs))
+	local intervalVal = "Interval: " .. formatSeconds(diag.pollIntervalMs)
 	local backoffMs = tonumber(diag.rateLimitBackoffMs) or 0
 	if backoffMs > 0 then
-		table.insert(parts, "Backoff: " .. formatSeconds(backoffMs))
+		intervalVal = intervalVal .. " · Backoff: " .. formatSeconds(backoffMs)
 	end
 
 	local tokenSrc = TimeUtil.sanitizeSingleLineText(diag.tokenSource, 16)
-	if tokenSrc ~= "" then
-		table.insert(parts, "Token: " .. tokenSrc)
-	end
+	local tokenVal = "Token: " .. (tokenSrc ~= "" and tokenSrc or "none")
 
 	local lastAction = TimeUtil.sanitizeSingleLineText(diag.lastMutationAction, 32)
+	local actionVal = "None yet"
 	if lastAction ~= "" and type(diag.lastMutationDurationMs) == "number" then
-		table.insert(
-			parts,
-			"Last action: " .. lastAction .. " (" .. tostring(math.max(0, math.floor(diag.lastMutationDurationMs))) .. "ms)"
-		)
+		actionVal = lastAction .. " (" .. tostring(math.max(0, math.floor(diag.lastMutationDurationMs))) .. "ms)"
+	elseif lastAction ~= "" then
+		actionVal = lastAction
 	end
 
-	if #parts == 0 then
-		return nil
-	end
-
-	return ui.row({
-		key = "diagnostics-telemetry-strip",
-		paddingH = 8,
-		paddingV = 5,
-		radius = 6,
-		fill = colors.surfaceHigh,
+	return ui.column({
+		key = "diagnostics-telemetry-grid",
+		gap = 6,
 	}, {
-		ui.label({
-			text = table.concat(parts, " · "),
-			fontSize = 11,
-			color = colors.onSurfaceMuted,
+		ui.row({ gap = 6, align = "center" }, {
+			buildMetricTile("telemetry-tile-poll", "Last Poll", pollVal, colors),
+			buildMetricTile(
+				"telemetry-tile-interval",
+				"Poll Cadence",
+				intervalVal,
+				colors,
+				(backoffMs > 0) and colors.error or colors.onSurface
+			),
+		}),
+		ui.row({ gap = 6, align = "center" }, {
+			buildMetricTile("telemetry-tile-token", "Auth Source", tokenVal, colors),
+			buildMetricTile("telemetry-tile-action", "Last Action", actionVal, colors),
 		}),
 	})
 end
@@ -88,20 +111,22 @@ function M.buildProbeCard(probe, colors)
 		statusColor = colors.primary
 	end
 
-	local headerMeta = "Connection Test · " .. statusText
 	local ranAt = TimeUtil.sanitizeSingleLineText(probe.ranAt, 32)
-	if ranAt ~= "" then
-		headerMeta = headerMeta .. " · " .. ranAt
-	end
-
-	local cardChildren = {
+	local headerRow = ui.row({ justify = "space_between", align = "center", gap = 6 }, {
 		ui.label({
-			text = headerMeta,
-			fontSize = 11,
+			text = "Connection Test · " .. statusText,
+			fontSize = 12,
 			fontWeight = "bold",
 			color = statusColor,
 		}),
-	}
+		ui.label({
+			text = ranAt,
+			fontSize = 11,
+			color = colors.onSurfaceMuted,
+		}),
+	})
+
+	local cardChildren = { headerRow }
 
 	if type(probe.steps) == "table" then
 		local limit = math.min(#probe.steps, ErrorLog.MAX_PROBE_STEPS)
@@ -109,30 +134,47 @@ function M.buildProbeCard(probe, colors)
 			local step = probe.steps[i]
 			if type(step) == "table" then
 				local ok = (step.ok == true)
+				local stepId = tostring(step.id or i)
 				local verdict = ok and "PASS" or "FAIL"
 				local label = TimeUtil.sanitizeSingleLineText(step.label or step.id or "Step", 32)
 				local ms = math.max(0, math.floor(tonumber(step.ms) or 0))
 				local detail = ErrorLog.redactSecrets(step.detail, "", 140)
-				local desc = label .. " (" .. tostring(ms) .. "ms)"
+				local desc = label
 				if detail ~= "" then
 					desc = desc .. " · " .. detail
 				end
 				table.insert(cardChildren, ui.row({
-					key = "probe-step-" .. tostring(step.id or i),
+					key = "probe-step-" .. stepId,
 					gap = 6,
 					align = "center",
+					justify = "space_between",
 				}, {
-					ui.label({
-						text = verdict,
-						fontSize = 11,
-						fontWeight = "bold",
-						color = ok and colors.primary or colors.error,
+					ui.row({ gap = 6, align = "center", flexGrow = 1 }, {
+						ui.row({
+							key = "probe-badge-" .. stepId,
+							paddingH = 6,
+							paddingV = 2,
+							radius = 6,
+							fill = ok and colors.primaryContainer or colors.errorContainer,
+						}, {
+							ui.label({
+								text = verdict,
+								fontSize = 10,
+								fontWeight = "bold",
+								color = ok and colors.onPrimaryContainer or colors.onErrorContainer,
+							}),
+						}),
+						ui.label({
+							text = desc,
+							fontSize = 11,
+							color = ok and colors.onSurface or colors.error,
+							flexGrow = 1,
+						}),
 					}),
 					ui.label({
-						text = desc,
+						text = tostring(ms) .. "ms",
 						fontSize = 11,
-						color = ok and colors.onSurface or colors.error,
-						flexGrow = 1,
+						color = colors.onSurfaceMuted,
 					}),
 				}))
 			end
@@ -141,11 +183,13 @@ function M.buildProbeCard(probe, colors)
 
 	return ui.column({
 		key = "connection-probe-card",
-		gap = 3,
-		paddingH = 8,
-		paddingV = 6,
-		radius = 6,
+		gap = 6,
+		paddingH = 10,
+		paddingV = 8,
+		radius = 10,
 		fill = colors.surfaceCard,
+		border = colors.outline,
+		borderWidth = 1,
 	}, cardChildren)
 end
 
@@ -158,7 +202,7 @@ function M.buildErrorLogView(snapshot, errorLog, colors, copyBtnText)
 			glyph = "plug",
 			text = probeRunning and "Testing…" or "Test",
 			controlSize = "sm",
-			variant = "ghost",
+			variant = "outline",
 			tooltip = "Test Super Productivity connection",
 			onClick = "onTestConnectionClicked",
 		}),
@@ -229,11 +273,13 @@ function M.buildErrorLogView(snapshot, errorLog, colors, copyBtnText)
 				local msg = ErrorLog.redactSecrets(entry.message, "", 300)
 				table.insert(entryNodes, ui.column({
 					key = "error-log-entry-" .. tostring(entry.id or i),
-					gap = 2,
-					paddingH = 8,
-					paddingV = 6,
-					radius = 6,
+					gap = 3,
+					paddingH = 10,
+					paddingV = 8,
+					radius = 8,
 					fill = colors.surfaceCard,
+					border = colors.outline,
+					borderWidth = 1,
 				}, {
 					ui.label({
 						text = table.concat(metaParts, " · "),
@@ -270,15 +316,15 @@ function M.buildErrorLogView(snapshot, errorLog, colors, copyBtnText)
 	table.insert(viewChildren, ui.row({
 		key = "diagnostics-testing-strip",
 		gap = 6,
-		paddingH = 8,
-		paddingV = 5,
-		radius = 6,
+		paddingH = 10,
+		paddingV = 6,
+		radius = 8,
 		align = "center",
 		justify = "space_between",
 		fill = colors.surfaceCard,
 	}, {
 		ui.label({
-			text = "Testing",
+			text = "Preview Triggers",
 			fontSize = 11,
 			fontWeight = "bold",
 			color = colors.onSurfaceMuted,

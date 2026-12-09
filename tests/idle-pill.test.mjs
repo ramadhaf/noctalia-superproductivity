@@ -134,7 +134,8 @@ test("Dynamic Island Scheduled-Alert Pill behavioral: handles nil/empty snapshot
 
     local allText = findLabelTexts(innerRow)
     assert(allText:find("Unrelated top queued task", 1, true) == nil, "must render pillAlert task, not arbitrary queued task: " .. allText)
-    assert(allText:find("14:30 · Deploy ", 1, true) == 1, "expected scheduledTime prefix + title in pill-text: " .. allText)
+    assert(allText:find("14:30", 1, true) ~= nil, "expected scheduledTime 14:30 in pill: " .. allText)
+    assert(allText:find("Deploy ", 1, true) ~= nil, "expected title in pill-text: " .. allText)
     assert(allText:find("super-secret-tok", 1, true) == nil, "Bearer secret must be redacted: " .. allText)
     assert(allText:find("Bearer [REDACTED]", 1, true) ~= nil, "expected Bearer [REDACTED] in: " .. allText)
     assert(allText:find("\\n", 1, true) == nil and allText:find("\\t", 1, true) == nil, "control chars must be sanitized")
@@ -236,7 +237,7 @@ test("Dynamic Island Scheduled-Alert Pill behavioral: handles nil/empty snapshot
     noctalia.state.set("snapshot_json", noctalia.json.encode(previewSnap))
     local previewTree = _G._test_host.layer.lastTree
     local previewText = findLabelTexts(previewTree)
-    assert(previewText:find("15:00 · Test scheduled task", 1, true) ~= nil, "expected preview text with time, got: " .. previewText)
+    assert(previewText:find("15:00", 1, true) ~= nil and previewText:find("Test scheduled task", 1, true) ~= nil, "expected preview time and title, got: " .. previewText)
     assert(#findNodes(previewTree, function(n) return n.kind == "button" and n.props.key == "pill-start" end) == 0, "preview without id must omit Start")
     assert(#findNodes(previewTree, function(n) return n.kind == "button" and n.props.key == "pill-snooze" end) == 0, "preview without id must omit Snooze")
     assert(#findNodes(previewTree, function(n) return n.kind == "button" and n.props.key == "pill-done" end) == 0, "preview without id must omit Mark done")

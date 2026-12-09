@@ -1,8 +1,8 @@
 --!nonstrict
 -- Declarative [[layer]] Dynamic Island scheduled-alert notification pill for Super Productivity.
 -- Floats top-center under the bar without stealing keyboard focus, showing the triggered
--- scheduled task reminder (snapshot.pillAlert) with one-click Start, Mark Done, and Dismiss
--- actions over layer_cmd_json.
+-- scheduled task reminder (snapshot.pillAlert) on a single 420x48 row with circular bell badge,
+-- scheduled time chip, redacted title, queue count badge, and Start / Snooze / Mark Done / Dismiss.
 -- Uses standard Lua/Luau-compatible syntax for Noctalia's Luau VM and local Lua behavioral tests.
 -- Sources:
 --   https://docs.noctalia.dev/development/plugins/declarative-ui (layer.render, ui.*, semantic color roles)
@@ -14,7 +14,7 @@ local UiShared = require("./lib/ui_shared.luau")
 
 local PILL_WIDTH = 420
 local PILL_RADIUS = 24
-local MAX_TITLE_CHARS = 30
+local MAX_TITLE_CHARS = 26
 
 local snapshot = nil
 local cmdSeq = os.time() * 1000
@@ -29,9 +29,9 @@ local function sendCommand(payload)
 	end
 end
 
-local function formatAlertText(alert)
+local function formatAlertTitle(alert)
 	if type(alert) ~= "table" then
-		return "No active reminder"
+		return "No active reminder", ""
 	end
 	local clean = TimeUtil.sanitizeSingleLineText(alert.title, 200)
 	local redacted = ErrorLog.redactSecrets(clean, nil, 0)
@@ -40,10 +40,7 @@ local function formatAlertText(alert)
 		truncated = "Scheduled task"
 	end
 	local scheduledTime = TimeUtil.sanitizeSingleLineText(alert.scheduledTime, 16)
-	if scheduledTime ~= "" then
-		return scheduledTime .. " · " .. truncated
-	end
-	return truncated
+	return truncated, scheduledTime
 end
 
 local function renderPill()
@@ -52,30 +49,65 @@ local function renderPill()
 	local rawId = (alert ~= nil and alert.id ~= nil) and tostring(alert.id) or ""
 	local alertTaskId = (rawId ~= "") and rawId or nil
 	local moreCount = (alert ~= nil) and math.max(0, math.floor(tonumber(alert.moreCount) or 0)) or 0
-	local pillText = formatAlertText(alert)
+	local pillTitle, scheduledTime = formatAlertTitle(alert)
 
 	local children = {
-		ui.glyph({ name = "bell", size = 15, color = colors.primary }),
-		ui.label({
-			key = "pill-text",
-			text = pillText,
-			fontSize = 12,
-			fontWeight = "bold",
-			color = colors.onSurface,
+		ui.row({
+			key = "pill-bell-badge",
+			padding = 5,
+			radius = 14,
+			align = "center",
+			fill = colors.primaryContainer,
+		}, {
+			ui.glyph({ name = "bell", size = 14, color = colors.primary }),
 		}),
 	}
 
+	if scheduledTime ~= "" then
+		table.insert(children, ui.row({
+			key = "pill-time-chip",
+			paddingH = 6,
+			paddingV = 2,
+			radius = 8,
+			align = "center",
+			fill = colors.surfaceHigh,
+		}, {
+			ui.label({
+				key = "pill-time",
+				text = scheduledTime,
+				fontSize = 11,
+				fontWeight = "bold",
+				color = colors.primary,
+			}),
+		}))
+	end
+
+	table.insert(children, ui.label({
+		key = "pill-text",
+		text = pillTitle,
+		fontSize = 12,
+		fontWeight = "bold",
+		color = colors.onSurface,
+		flexGrow = 1,
+	}))
+
 	if moreCount > 0 then
-		table.insert(
-			children,
+		table.insert(children, ui.row({
+			key = "pill-more-badge",
+			paddingH = 6,
+			paddingV = 2,
+			radius = 10,
+			align = "center",
+			fill = colors.primaryContainer,
+		}, {
 			ui.label({
 				key = "pill-more",
 				text = "+" .. tostring(moreCount),
 				fontSize = 11,
 				fontWeight = "bold",
-				color = colors.primary,
-			})
-		)
+				color = colors.onPrimaryContainer,
+			}),
+		}))
 	end
 
 	table.insert(children, ui.spacer({}))
@@ -139,8 +171,8 @@ local function renderPill()
 	layer.render(ui.column({
 		key = "idle-pill-capsule",
 		width = PILL_WIDTH,
-		paddingH = 14,
-		paddingV = 8,
+		paddingH = 10,
+		paddingV = 6,
 		radius = PILL_RADIUS,
 		fill = colors.surfaceCard,
 		border = colors.outline,
@@ -148,7 +180,7 @@ local function renderPill()
 	}, {
 		ui.row({
 			key = "idle-pill-row",
-			gap = 8,
+			gap = 6,
 			align = "center",
 		}, children),
 	}))

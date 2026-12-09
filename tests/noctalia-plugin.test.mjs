@@ -742,13 +742,14 @@ test("Cockpit Task 3 (Panel Chrome): 480x600 footprint, active focus progress ba
         queued = {
           { id = "t1", title = "Focus task", isDone = false, isActive = true, timeSpent = 900000, timeEstimate = 1800000, progress = 0.5, isOverEstimate = false, tags = { { id = "w1", title = "Work" } }, tagIds = { "w1" }, subtasks = {}, subtaskTotal = 0, subtaskDone = 0 },
           { id = "t2", title = "Home errand", isDone = false, isActive = false, timeSpent = 0, timeEstimate = 0, progress = 0, isOverEstimate = false, tags = { { id = "p1", title = "Personal" } }, tagIds = { "p1" }, subtasks = {}, subtaskTotal = 0, subtaskDone = 0 },
+          { id = "t3", title = "Work backlog", isDone = false, isActive = false, timeSpent = 0, timeEstimate = 0, progress = 0, isOverEstimate = false, tags = { { id = "w1", title = "Work" } }, tagIds = { "w1" }, subtasks = {}, subtaskTotal = 0, subtaskDone = 0 },
         },
         done = {},
-        queuedCount = 2,
+        queuedCount = 3,
         doneCount = 0,
         loggedTotalMs = 900000,
         remainingMs = 900000,
-        availableTags = { { id = "w1", title = "Work", count = 1 }, { id = "p1", title = "Personal", count = 1 } },
+        availableTags = { { id = "w1", title = "Work", count = 2 }, { id = "p1", title = "Personal", count = 1 } },
       },
       yesterday = {
         queued = {},
@@ -797,15 +798,15 @@ test("Cockpit Task 3 (Panel Chrome): 480x600 footprint, active focus progress ba
     local visibleRows = collectNodes(_test_host.panel.lastTree, function(n)
       return n.props and type(n.props.key) == "string" and n.props.key:sub(1, 5) == "task-"
     end)
-    assert(#visibleRows == 1 and visibleRows[1].props.key == "task-t1", "expected only Work task visible after filtering")
+    assert(#visibleRows == 1 and visibleRows[1].props.key == "task-t3", "expected only non-active Work task t3 visible after filtering (active t1 is in Focus Hero)")
 
-    -- Switching to Yesterday (where w1 tag is absent) resets selectedTagId; returning to Today shows both tasks
+    -- Switching to Yesterday (where w1 tag is absent) resets selectedTagId; returning to Today shows both non-active tasks (t2, t3)
     onSelectYesterday()
     onSelectToday()
     local restoredRows = collectNodes(_test_host.panel.lastTree, function(n)
       return n.props and type(n.props.key) == "string" and n.props.key:sub(1, 5) == "task-"
     end)
-    assert(#restoredRows == 2, "expected stale tag filter cleared after day switch, got " .. tostring(#restoredRows))
+    assert(#restoredRows == 2, "expected stale tag filter cleared after day switch (t2 & t3), got " .. tostring(#restoredRows))
   `);
 });
 

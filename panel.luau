@@ -1,9 +1,9 @@
 --!nonstrict
 -- Declarative [[panel]] entry for Super Productivity:
---   - Active task banner with live clock & Stop button
---   - Today / Yesterday & Queued / Done view toggles + live telemetry totals
---   - Quick-Add input (#tag, ~30m / 30m / 1.5h, @today / @tomorrow / @YYYY-MM-DD)
---   - Scrollable task list with Start/Stop and Complete/Reopen actions
+--   - Segmented Today / Yesterday header + Diagnostics & Refresh controls
+--   - Expandable Focus Hero card (direct Done/Stop + in-place drawer) or idle Day Pace summary
+--   - Unified Quick-Add composer (#tag, ~30m / 1h30m, @today / @tomorrow / @YYYY-MM-DD / @HH:MM / @+15m)
+--   - Segmented Queued / Done controls, Sort toggle, Tag filter bar, and scrollable v2 task cards
 -- Uses standard Lua/Luau-compatible syntax for Noctalia's Luau VM and local Lua behavioral tests.
 -- Sources:
 --   https://docs.noctalia.dev/development/plugins/declarative-ui (panel.render, ui.*, semantic color roles, uncontrolled ui.input, key prop)
@@ -87,6 +87,28 @@ local function taskMatchesTag(item, tagId)
 		end
 	end
 	return false
+end
+
+local function findActiveDayItem(activeTask)
+	local activeId = tostring(activeTask.id)
+	local todayQueued = (type(snapshot) == "table" and type(snapshot.today) == "table" and type(snapshot.today.queued) == "table")
+		and snapshot.today.queued or {}
+	for _, item in ipairs(todayQueued) do
+		if type(item) == "table" and tostring(item.id) == activeId then
+			return item
+		end
+	end
+	return {
+		id = activeId,
+		title = activeTask.title,
+		isDone = false,
+		isActive = true,
+		timeSpent = tonumber(activeTask.elapsedMs) or 0,
+		timeEstimate = tonumber(activeTask.timeEstimate) or 0,
+		subtasks = {},
+		subtaskTotal = 0,
+		subtaskDone = 0,
+	}
 end
 
 local function buildPreviewPill(key, glyphName, text, bgColor, fgColor)
@@ -229,6 +251,175 @@ local function buildQuickAddSuggestions(colors)
 		border = colors.outline,
 		borderWidth = 1,
 	}, rows)
+end
+
+local function buildFocusHero(activeTask, liveDeltaMs, colors, tomorrowStr, rowCtx)
+	local activeId = tostring(activeTask.id)
+	local activeItem = findActiveDayItem(activeTask)
+	local liveElapsedMs = (tonumber(activeTask.elapsedMs) or 0) + liveDeltaMs
+	local activeEstMs = tonumber(activeTask.timeEstimate) or 0
+	local isOver = activeEstMs > 0 and liveElapsedMs > activeEstMs
+	local clockStr = TimeUtil.formatDurationClock(liveElapsedMs)
+	local clockMeta = clockStr
+	if activeEstMs > 0 then
+		clockMeta = clockMeta .. " / " .. TimeUtil.formatCompactDuration(activeEstMs)
+	end
+
+	local isHeroExpanded = (expandedTaskId == activeId)
+	local subTotal = tonumber(activeItem.subtaskTotal) or 0
+	local subDone = tonumber(activeItem.subtaskDone) or 0
+
+	local metaRowChildren = {
+		ui.row({
+			key = "focus-badge",
+			gap = 4,
+			paddingH = 7,
+			paddingV = 2,
+			radius = 10,
+			align = "center",
+			fill = colors.primary,
+		}, {
+			ui.glyph({ name = "player-play", size = 11, color = colors.onPrimary }),
+			ui.label({ text = "Focus", fontSize = 11, fontWeight = "bold", color = colors.onPrimary }),
+		}),
+		ui.label({
+			key = "focus-clock",
+			text = clockMeta,
+			fontSize = 13,
+			fontWeight = "bold",
+			color = isOver and colors.error or colors.onPrimaryContainer,
+		}),
+	}
+	if subTotal > 0 then
+		table.insert(metaRowChildren, ui.row({
+			key = "focus-subcount",
+			paddingH = 6,
+			paddingV = 2,
+			radius = 6,
+			fill = colors.surfaceHigh,
+		}, {
+			ui.label({
+				text = tostring(subDone) .. "/" .. tostring(subTotal) .. " sub",
+				fontSize = 11,
+				color = colors.onSurface,
+			}),
+		}))
+	end
+
+	local focusBody = {
+		ui.row({ gap = 8, align = "center", justify = "space_between" }, {
+			ui.column({
+				key = "focus-hero-toggle",
+				gap = 4,
+				flexGrow = 1,
+				onClick = function()
+					rowCtx.onToggleExpand(activeId)
+				end,
+			}, {
+				ui.row({ gap = 6, align = "center" }, metaRowChildren),
+				ui.row({ gap = 5, align = "center" }, {
+					ui.glyph({
+						name = isHeroExpanded and "chevron-down" or "chevron-right",
+						size = 13,
+						color = colors.primary,
+					}),
+					ui.label({
+						text = TimeUtil.sanitizeSingleLineText(activeTask.title, 300),
+						fontWeight = "bold",
+						color = colors.onPrimaryContainer,
+						flexGrow = 1,
+					}),
+				}),
+			}),
+			ui.row({ gap = 4, align = "center" }, {
+				ui.button({
+					key = "focus-done",
+					glyph = "check",
+					controlSize = "sm",
+					variant = "outline",
+					tooltip = "Complete active task",
+					onClick = function()
+						sendCommand({ action = "set_done", taskId = activeId, isDone = true })
+					end,
+				}),
+				ui.button({
+					key = "focus-stop",
+					glyph = "player-stop",
+					text = "Stop",
+					controlSize = "sm",
+					variant = "primary",
+					onClick = "onStopTrackingClicked",
+				}),
+			}),
+		}),
+	}
+
+	if activeEstMs > 0 then
+		local focusRatio = math.min(1, liveElapsedMs / activeEstMs)
+		table.insert(focusBody, ui.progress({
+			key = "focus-progress",
+			progress = focusRatio,
+			height = 5,
+			radius = 3,
+			fill = isOver and colors.error or colors.primary,
+			track = colors.surfaceHigh,
+		}))
+	end
+
+	if isHeroExpanded then
+		table.insert(focusBody, PanelRows.buildTaskDrawer(activeItem, colors, tomorrowStr, rowCtx))
+	end
+
+	return ui.column({
+		key = "active-focus-banner",
+		gap = 8,
+		paddingH = 12,
+		paddingV = 10,
+		radius = 12,
+		fill = colors.primaryContainer,
+		border = colors.primary,
+		borderWidth = 1,
+	}, focusBody)
+end
+
+local function buildDayPaceCard(dayData, loggedStr, remStr, colors)
+	local queuedList = (type(dayData.queued) == "table") and dayData.queued or {}
+	local doneList = (type(dayData.done) == "table") and dayData.done or {}
+	local totalTasks = #queuedList + #doneList
+	local ratio = (totalTasks > 0) and (#doneList / totalTasks) or 0
+	local heading = (viewedDay == "yesterday") and "Yesterday Summary" or "Today's Pace"
+
+	return ui.column({
+		key = "day-pace-card",
+		gap = 6,
+		paddingH = 12,
+		paddingV = 9,
+		radius = 10,
+		fill = colors.surfaceCard,
+	}, {
+		ui.row({ justify = "space_between", align = "center", gap = 8 }, {
+			ui.label({
+				text = heading,
+				fontSize = 12,
+				fontWeight = "bold",
+				color = colors.onSurface,
+			}),
+			ui.label({
+				key = "day-pace-meta",
+				text = tostring(#doneList) .. "/" .. tostring(totalTasks) .. " done · " .. loggedStr .. " logged · " .. remStr .. " left",
+				fontSize = 11,
+				color = colors.onSurfaceMuted,
+			}),
+		}),
+		ui.progress({
+			key = "day-pace-progress",
+			progress = ratio,
+			height = 5,
+			radius = 3,
+			fill = colors.primary,
+			track = colors.surfaceHigh,
+		}),
+	})
 end
 
 local function getErrorLogList()
@@ -393,7 +584,6 @@ renderPanel = function()
 		return
 	end
 	local colors = UiShared.themeColors()
-
 	local errorLog = getErrorLogList()
 
 	if type(snapshot) ~= "table" or not snapshot.connected then
@@ -441,10 +631,23 @@ renderPanel = function()
 
 		local offlineChildren = {
 			ui.row({ justify = "space_between", align = "center", gap = 8 }, {
-				ui.label({ text = "Super Productivity", fontWeight = "bold", fontSize = 16 }),
+				ui.label({ text = "Super Productivity", fontWeight = "bold", fontSize = 16, color = colors.onSurface }),
 				ui.row({ gap = 4, align = "center" }, offlineActions),
 			}),
-			ui.label({ text = errMsg, color = colors.error }),
+			ui.row({
+				key = "offline-error-banner",
+				gap = 8,
+				paddingH = 10,
+				paddingV = 8,
+				radius = 10,
+				align = "center",
+				fill = colors.errorContainer,
+				border = colors.error,
+				borderWidth = 1,
+			}, {
+				ui.glyph({ name = "clock-off", size = 15, color = colors.onErrorContainer }),
+				ui.label({ text = errMsg, color = colors.onErrorContainer, fontSize = 12, flexGrow = 1 }),
+			}),
 		}
 		if showErrorLog and #errorLog > 0 then
 			table.insert(offlineChildren, PanelDiagnostics.buildErrorLogView(snapshot, errorLog, colors, getCopyButtonText()))
@@ -465,34 +668,93 @@ renderPanel = function()
 	end
 	local queuedList = (type(dayData.queued) == "table") and dayData.queued or {}
 	local doneList = (type(dayData.done) == "table") and dayData.done or {}
+
+	local loggedTotalMs = tonumber(dayData.loggedTotalMs) or 0
+	local remainingMs = tonumber(dayData.remainingMs) or 0
+	if viewedDay == "today" and liveDeltaMs > 0 then
+		loggedTotalMs = loggedTotalMs + liveDeltaMs
+		for _, item in ipairs(queuedList) do
+			if item.isActive == true then
+				local baseRem = math.max(0, (tonumber(item.timeEstimate) or 0) - (tonumber(item.timeSpent) or 0))
+				local consumed = math.min(baseRem, liveDeltaMs)
+				remainingMs = math.max(0, remainingMs - consumed)
+				break
+			end
+		end
+	end
+	local loggedStr = TimeUtil.formatCompactDuration(loggedTotalMs)
+	local remStr = TimeUtil.formatCompactDuration(remainingMs)
+
+	local todayStr = (type(snapshot.todayDate) == "string" and snapshot.todayDate ~= "") and snapshot.todayDate
+		or TimeUtil.getTodayDateString()
+	local tomorrowStr = TimeUtil.nextLocalDateString(todayStr)
+	local rowCtx = {
+		expandedTaskId = expandedTaskId,
+		pendingDeleteTaskId = pendingDeleteTaskId,
+		sendCommand = sendCommand,
+		onToggleExpand = handleToggleExpand,
+		onDefer = handleDeferTask,
+		onDeleteClick = handleDeleteClick,
+	}
+
+	local activeRunning = UiShared.isActiveRunning(snapshot)
+	local activeIdStr = activeRunning and tostring(snapshot.activeTask.id) or nil
 	local rawVisibleList = (statusTab == "done") and doneList or queuedList
 	local visibleList = {}
 	for _, item in ipairs(rawVisibleList) do
-		if taskMatchesTag(item, selectedTagId) then
+		local isDedupedActive = (
+			viewedDay == "today"
+			and statusTab == "queued"
+			and activeIdStr ~= nil
+			and tostring(item.id) == activeIdStr
+		)
+		if not isDedupedActive and taskMatchesTag(item, selectedTagId) then
 			table.insert(visibleList, item)
 		end
 	end
 
 	local children = {}
+	local subtitleStr = ((type(dayData.targetDate) == "string" and dayData.targetDate ~= "") and dayData.targetDate or todayStr)
+		.. " · " .. loggedStr .. " logged"
 
-	-- Header row
+	-- Header row with brand badge + segmented Today/Yesterday control
 	table.insert(children, ui.row({ justify = "space_between", align = "center", gap = 8 }, {
-		ui.row({ gap = 6, align = "center" }, {
-			ui.glyph({ name = "checklist", size = 16, color = colors.primary }),
-			ui.label({ text = "Super Productivity", fontWeight = "bold", fontSize = 15, color = colors.onSurface }),
+		ui.row({ gap = 8, align = "center" }, {
+			ui.row({
+				key = "brand-icon-badge",
+				padding = 6,
+				radius = 8,
+				align = "center",
+				fill = colors.primaryContainer,
+			}, {
+				ui.glyph({ name = "checklist", size = 15, color = colors.primary }),
+			}),
+			ui.column({ gap = 1 }, {
+				ui.label({ text = "Super Productivity", fontWeight = "bold", fontSize = 14, color = colors.onSurface }),
+				ui.label({ text = subtitleStr, fontSize = 11, color = colors.onSurfaceMuted }),
+			}),
 		}),
 		ui.row({ gap = 4, align = "center" }, {
-			ui.button({
-				text = "Today",
-				controlSize = "sm",
-				variant = (viewedDay == "today") and "primary" or "ghost",
-				onClick = "onSelectToday",
-			}),
-			ui.button({
-				text = "Yesterday",
-				controlSize = "sm",
-				variant = (viewedDay == "yesterday") and "primary" or "ghost",
-				onClick = "onSelectYesterday",
+			ui.row({
+				key = "day-segmented",
+				gap = 2,
+				padding = 2,
+				radius = 10,
+				align = "center",
+				fill = colors.surfaceHigh,
+			}, {
+				ui.button({
+					text = "Today",
+					controlSize = "sm",
+					variant = (viewedDay == "today") and "primary" or "ghost",
+					onClick = "onSelectToday",
+				}),
+				ui.button({
+					text = "Yesterday",
+					controlSize = "sm",
+					variant = (viewedDay == "yesterday") and "primary" or "ghost",
+					onClick = "onSelectYesterday",
+				}),
 			}),
 			ui.button({
 				key = "toggle-error-log",
@@ -513,67 +775,11 @@ renderPanel = function()
 		}),
 	}))
 
-	-- Active focus banner
-	if type(snapshot.activeTask) == "table" and snapshot.activeTask.id then
-		local liveElapsedMs = (tonumber(snapshot.activeTask.elapsedMs) or 0) + liveDeltaMs
-		local activeEstMs = tonumber(snapshot.activeTask.timeEstimate) or 0
-		local clockStr = TimeUtil.formatDurationClock(liveElapsedMs)
-		local timeMeta = "TRACKING · " .. clockStr
-		if activeEstMs > 0 then
-			timeMeta = timeMeta .. " / " .. TimeUtil.formatCompactDuration(activeEstMs)
-		end
-
-		local focusBody = {
-			ui.row({ gap = 8, align = "center", justify = "space_between" }, {
-				ui.column({ gap = 2, flexGrow = 1 }, {
-					ui.row({ gap = 5, align = "center" }, {
-						ui.glyph({ name = "player-play", size = 12, color = colors.primary }),
-						ui.label({
-							text = timeMeta,
-							fontSize = 11,
-							fontWeight = "bold",
-							color = colors.primary,
-						}),
-					}),
-					ui.label({
-						text = TimeUtil.sanitizeSingleLineText(snapshot.activeTask.title, 300),
-						fontWeight = "bold",
-						color = colors.onPrimaryContainer,
-					}),
-				}),
-				ui.button({
-					glyph = "player-stop",
-					text = "Stop",
-					controlSize = "sm",
-					variant = "primary",
-					onClick = "onStopTrackingClicked",
-				}),
-			}),
-		}
-
-		if activeEstMs > 0 then
-			local focusRatio = math.min(1, liveElapsedMs / activeEstMs)
-			local focusOver = liveElapsedMs > activeEstMs
-			table.insert(focusBody, ui.progress({
-				key = "focus-progress",
-				progress = focusRatio,
-				height = 4,
-				radius = 2,
-				fill = focusOver and colors.error or colors.primary,
-				track = colors.surfaceHigh,
-			}))
-		end
-
-		table.insert(children, ui.column({
-			key = "active-focus-banner",
-			gap = 6,
-			paddingH = 10,
-			paddingV = 8,
-			radius = 8,
-			fill = colors.primaryContainer,
-			border = colors.primary,
-			borderWidth = 1,
-		}, focusBody))
+	-- Expandable Focus Hero or Day Pace Summary
+	if activeRunning then
+		table.insert(children, buildFocusHero(snapshot.activeTask, liveDeltaMs, colors, tomorrowStr, rowCtx))
+	else
+		table.insert(children, buildDayPaceCard(dayData, loggedStr, remStr, colors))
 	end
 
 	-- Error strip
@@ -584,7 +790,7 @@ renderPanel = function()
 			gap = 6,
 			paddingH = 8,
 			paddingV = 5,
-			radius = 6,
+			radius = 8,
 			align = "center",
 			fill = colors.errorContainer,
 		}, {
@@ -607,19 +813,29 @@ renderPanel = function()
 		return
 	end
 
-	-- Quick-Add + live parsed preview chips
+	-- Unified Quick-Add composer + live suggestions & preview chips
 	if viewedDay == "today" then
-		table.insert(children, ui.row({ gap = 6, align = "center" }, {
+		table.insert(children, ui.row({
+			key = "quick-add-composer",
+			gap = 6,
+			paddingH = 8,
+			paddingV = 4,
+			radius = 10,
+			align = "center",
+			fill = colors.surfaceHigh,
+			border = colors.outline,
+			borderWidth = 1,
+		}, {
+			ui.glyph({ name = "plus", size = 14, color = colors.primary }),
 			ui.input({
 				key = "quick-add-" .. tostring(inputResetRev),
-				placeholder = "+ Add task (#tag ~30m @tomorrow)",
+				placeholder = "Quick add task… (#tag ~30m @tomorrow @15:00)",
 				value = quickAddDraft,
 				flexGrow = 1,
 				onChange = "onQuickAddChanged",
 				onSubmit = "onQuickAddSubmit",
 			}),
 			ui.button({
-				glyph = "plus",
 				text = "Add",
 				controlSize = "sm",
 				variant = "primary",
@@ -636,52 +852,45 @@ renderPanel = function()
 		end
 	end
 
-	-- Totals & Queued/Done status strip
-	local loggedTotalMs = tonumber(dayData.loggedTotalMs) or 0
-	local remainingMs = tonumber(dayData.remainingMs) or 0
-	if viewedDay == "today" and liveDeltaMs > 0 then
-		loggedTotalMs = loggedTotalMs + liveDeltaMs
-		for _, item in ipairs(queuedList) do
-			if item.isActive == true then
-				local baseRem = math.max(0, (tonumber(item.timeEstimate) or 0) - (tonumber(item.timeSpent) or 0))
-				local consumed = math.min(baseRem, liveDeltaMs)
-				remainingMs = math.max(0, remainingMs - consumed)
-				break
-			end
-		end
-	end
-	local loggedStr = TimeUtil.formatCompactDuration(loggedTotalMs)
-	local remStr = TimeUtil.formatCompactDuration(remainingMs)
-
+	-- Segmented Queued/Done control + Left readout & Sort toggle
 	local sortMode = getCurrentSortMode()
 	table.insert(children, ui.row({ justify = "space_between", align = "center", gap = 8 }, {
-		ui.row({ gap = 4, align = "center" }, {
+		ui.row({
+			key = "status-segmented",
+			gap = 2,
+			padding = 2,
+			radius = 10,
+			align = "center",
+			fill = colors.surfaceHigh,
+		}, {
 			ui.button({
-				text = "Queued (" .. tostring(#queuedList) .. ")",
+				text = "Queued · " .. tostring(#queuedList),
 				controlSize = "sm",
 				variant = (statusTab == "queued") and "primary" or "ghost",
 				onClick = "onSelectQueued",
 			}),
 			ui.button({
-				text = "Done (" .. tostring(#doneList) .. ")",
+				text = "Done · " .. tostring(#doneList),
 				controlSize = "sm",
 				variant = (statusTab == "done") and "primary" or "ghost",
 				onClick = "onSelectDone",
+			}),
+		}),
+		ui.row({ gap = 6, align = "center" }, {
+			ui.label({
+				text = "Left " .. remStr,
+				fontSize = 11,
+				color = colors.onSurfaceMuted,
 			}),
 			ui.button({
 				key = "sort-mode-toggle",
 				glyph = "arrows-sort",
 				text = SORT_LABELS[sortMode],
 				controlSize = "sm",
-				variant = (sortMode ~= "default") and "primary" or "ghost",
+				variant = (sortMode ~= "default") and "primary" or "outline",
 				tooltip = "Sort tasks (" .. SORT_LABELS[sortMode] .. ")",
 				onClick = "onCycleSortMode",
 			}),
-		}),
-		ui.label({
-			text = "Logged " .. loggedStr .. " · Left " .. remStr,
-			fontSize = 11,
-			color = colors.onSurfaceMuted,
 		}),
 	}))
 
@@ -708,7 +917,7 @@ renderPanel = function()
 					key = "tag-filter-" .. tid,
 					text = "#" .. tostring(tag.title or tid),
 					controlSize = "sm",
-					variant = isSelected and "primary" or "outline",
+					variant = isSelected and "primary" or "ghost",
 					onClick = function()
 						if isSelected then
 							selectedTagId = nil
@@ -723,29 +932,23 @@ renderPanel = function()
 		table.insert(children, ui.row({ key = "tag-filter-bar", gap = 4, align = "center" }, filterBtns))
 	end
 
-	table.insert(children, ui.separator({ thickness = 1, color = colors.outline }))
-
 	local rowNodes = {}
 	if #visibleList == 0 then
+		local emptyMsg = "No queued tasks."
+		if selectedTagId then
+			emptyMsg = "No matching tasks for this tag."
+		elseif statusTab == "done" then
+			emptyMsg = "No completed tasks."
+		elseif viewedDay == "today" and activeRunning then
+			emptyMsg = "All other queued tasks completed — nice focus!"
+		end
 		table.insert(rowNodes, ui.label({
 			key = "empty-state",
-			text = selectedTagId and "No matching tasks for this tag."
-				or ((statusTab == "done") and "No completed tasks." or "No queued tasks."),
+			text = emptyMsg,
 			color = colors.onSurfaceMuted,
 		}))
 	else
-		local todayStr = (type(snapshot.todayDate) == "string" and snapshot.todayDate ~= "") and snapshot.todayDate
-			or TimeUtil.getTodayDateString()
-		local tomorrowStr = TimeUtil.nextLocalDateString(todayStr)
 		local rowDelta = (viewedDay == "today") and liveDeltaMs or 0
-		local rowCtx = {
-			expandedTaskId = expandedTaskId,
-			pendingDeleteTaskId = pendingDeleteTaskId,
-			sendCommand = sendCommand,
-			onToggleExpand = handleToggleExpand,
-			onDefer = handleDeferTask,
-			onDeleteClick = handleDeleteClick,
-		}
 		for _, item in ipairs(visibleList) do
 			table.insert(rowNodes, PanelRows.buildTaskRow(item, rowDelta, colors, tomorrowStr, rowCtx))
 		end
@@ -753,7 +956,7 @@ renderPanel = function()
 
 	table.insert(children, ui.scroll({ gap = 6, flexGrow = 1 }, rowNodes))
 
-	panel.render(ui.column({ gap = 8, padding = 12 }, children))
+	panel.render(ui.column({ gap = 10, padding = 12 }, children))
 end
 
 local function applySnapshotRaw(raw)

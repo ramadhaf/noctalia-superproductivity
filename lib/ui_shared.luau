@@ -34,6 +34,7 @@ end
 function M.themeColors()
 	return {
 		primary = "primary",
+		onPrimary = "on_primary",
 		primaryContainer = "primary_container",
 		onPrimaryContainer = "on_primary_container",
 		surface = "surface",

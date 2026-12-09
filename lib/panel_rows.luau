@@ -1,5 +1,5 @@
 --!nonstrict
--- Task row and expandable drawer (subtasks, defer, two-click delete) UI builders for panel.luau.
+-- Task row and reusable expandable drawer (subtasks, defer, two-click delete) UI builders for panel.luau.
 -- Uses standard Lua/Luau-compatible syntax for Noctalia's Luau VM and local Lua behavioral tests.
 
 local TimeUtil = require("./time_util.luau")
@@ -41,17 +41,17 @@ local function buildSubtaskRow(sub, colors, sendCommand)
 	return ui.row({
 		key = "subtask-" .. subId,
 		gap = 6,
-		paddingH = 6,
-		paddingV = 3,
-		radius = 4,
+		paddingH = 8,
+		paddingV = 4,
+		radius = 6,
 		align = "center",
 		justify = "space_between",
 		fill = colors.surfaceHigh,
 	}, {
-		ui.row({ gap = 5, align = "center", flexGrow = 1 }, {
+		ui.row({ gap = 6, align = "center", flexGrow = 1 }, {
 			ui.glyph({
 				name = subDone and "circle-check" or "circle",
-				size = 12,
+				size = 13,
 				color = subDone and colors.primary or colors.onSurfaceMuted,
 			}),
 			ui.label({
@@ -63,6 +63,73 @@ local function buildSubtaskRow(sub, colors, sendCommand)
 		}),
 		ui.row({ gap = 2, align = "center" }, btns),
 	})
+end
+
+local function buildBadgePill(key, glyphName, text, bgColor, fgColor, textKey)
+	local children = {}
+	if glyphName then
+		table.insert(children, ui.glyph({ name = glyphName, size = 11, color = fgColor }))
+	end
+	table.insert(children, ui.label({
+		key = textKey,
+		text = text,
+		fontSize = 11,
+		fontWeight = glyphName and "normal" or "bold",
+		color = fgColor,
+	}))
+	return ui.row({
+		key = key,
+		gap = 4,
+		paddingH = 6,
+		paddingV = 2,
+		radius = 6,
+		align = "center",
+		fill = bgColor,
+	}, children)
+end
+
+function M.buildTaskDrawer(item, colors, tomorrowStr, rowCtx)
+	local taskId = tostring(item.id)
+	local isDone = item.isDone == true
+	local sendCommand = rowCtx.sendCommand
+	local drawerChildren = {
+		ui.separator({ thickness = 1, color = colors.outline }),
+	}
+	if type(item.subtasks) == "table" and #item.subtasks > 0 then
+		for _, sub in ipairs(item.subtasks) do
+			table.insert(drawerChildren, buildSubtaskRow(sub, colors, sendCommand))
+		end
+	end
+
+	local isArmedDelete = (rowCtx.pendingDeleteTaskId == taskId)
+	local drawerActionLeft = {}
+	if not isDone then
+		table.insert(drawerActionLeft, ui.button({
+			key = "defer-" .. taskId,
+			glyph = "calendar-plus",
+			text = "Defer → Tomorrow",
+			controlSize = "sm",
+			variant = "outline",
+			onClick = function()
+				rowCtx.onDefer(taskId, tomorrowStr)
+			end,
+		}))
+	end
+	table.insert(drawerChildren, ui.row({ gap = 6, align = "center", justify = "space_between" }, {
+		ui.row({ gap = 4, align = "center" }, drawerActionLeft),
+		ui.button({
+			key = "delete-" .. taskId,
+			glyph = "trash",
+			text = isArmedDelete and "Confirm delete?" or "Delete",
+			controlSize = "sm",
+			variant = isArmedDelete and "destructive" or "ghost",
+			onClick = function()
+				rowCtx.onDeleteClick(taskId)
+			end,
+		}),
+	}))
+
+	return ui.column({ key = "drawer-" .. taskId, gap = 6 }, drawerChildren)
 end
 
 function M.buildTaskRow(item, liveDeltaMs, colors, tomorrowStr, rowCtx)
@@ -87,41 +154,51 @@ function M.buildTaskRow(item, liveDeltaMs, colors, tomorrowStr, rowCtx)
 
 	local badgeNodes = {}
 	if item.isOverdue then
-		table.insert(badgeNodes, ui.label({
-			key = "overdue-" .. taskId,
-			text = "OVERDUE",
-			fontSize = 10,
-			fontWeight = "bold",
-			color = colors.error,
-		}))
+		table.insert(
+			badgeNodes,
+			buildBadgePill("overdue-pill-" .. taskId, nil, "Overdue", colors.errorContainer, colors.onErrorContainer, "overdue-" .. taskId)
+		)
 	end
+
+	local dueMs = tonumber(item.dueWithTime)
+	if dueMs and dueMs > 0 and dueMs == dueMs and dueMs < math.huge then
+		local timeStr = os.date("%H:%M", math.floor(dueMs / 1000))
+		table.insert(
+			badgeNodes,
+			buildBadgePill("scheduled-pill-" .. taskId, "bell", "@" .. tostring(timeStr), colors.primaryContainer, colors.onPrimaryContainer)
+		)
+	end
+
 	local subTotal = tonumber(item.subtaskTotal) or 0
 	local subDone = tonumber(item.subtaskDone) or 0
 	if subTotal > 0 then
-		table.insert(badgeNodes, ui.label({
-			key = "subcount-" .. taskId,
-			text = tostring(subDone) .. "/" .. tostring(subTotal) .. " sub",
-			fontSize = 10,
-			color = colors.onSurfaceMuted,
-		}))
+		table.insert(
+			badgeNodes,
+			buildBadgePill(
+				"subcount-pill-" .. taskId,
+				nil,
+				tostring(subDone) .. "/" .. tostring(subTotal) .. " sub",
+				colors.surfaceHigh,
+				colors.onSurfaceMuted,
+				"subcount-" .. taskId
+			)
+		)
 	end
+
 	if type(item.tags) == "table" then
 		for idx, tag in ipairs(item.tags) do
 			if idx <= 4 and type(tag) == "table" and tag.id then
 				local tid = tostring(tag.id)
-				table.insert(badgeNodes, ui.row({
-					key = "tag-chip-" .. taskId .. "-" .. tid,
-					paddingH = 5,
-					paddingV = 1,
-					radius = 8,
-					fill = colors.surfaceHigh,
-				}, {
-					ui.label({
-						text = "#" .. tostring(tag.title or tid),
-						fontSize = 10,
-						color = colors.onSurfaceMuted,
-					}),
-				}))
+				table.insert(
+					badgeNodes,
+					buildBadgePill(
+						"tag-chip-" .. taskId .. "-" .. tid,
+						nil,
+						"#" .. tostring(tag.title or tid),
+						colors.surfaceHigh,
+						colors.onSurfaceMuted
+					)
+				)
 			end
 		end
 	end
@@ -136,6 +213,30 @@ function M.buildTaskRow(item, liveDeltaMs, colors, tomorrowStr, rowCtx)
 	if #badgeNodes > 0 then
 		table.insert(titleColChildren, ui.row({ gap = 4, align = "center" }, badgeNodes))
 	end
+
+	local leftCluster = {
+		ui.button({
+			key = "done-" .. taskId,
+			glyph = isDone and "circle-check" or "circle",
+			controlSize = "sm",
+			variant = "ghost",
+			tooltip = isDone and "Reopen" or "Done",
+			onClick = function()
+				sendCommand({ action = "set_done", taskId = taskId, isDone = not isDone })
+			end,
+		}),
+		ui.row({
+			key = "row-toggle-" .. taskId,
+			gap = 4,
+			align = "center",
+			flexGrow = 1,
+			onClick = function()
+				rowCtx.onToggleExpand(taskId)
+			end,
+		}, {
+			ui.column({ gap = 3, flexGrow = 1 }, titleColChildren),
+		}),
+	}
 
 	local actionButtons = {}
 	if timeReadout ~= "" then
@@ -161,35 +262,10 @@ function M.buildTaskRow(item, liveDeltaMs, colors, tomorrowStr, rowCtx)
 			end,
 		}))
 	end
-	table.insert(actionButtons, ui.button({
-		key = "done-" .. taskId,
-		glyph = isDone and "rotate-clockwise" or "check",
-		controlSize = "sm",
-		variant = "ghost",
-		tooltip = isDone and "Reopen" or "Done",
-		onClick = function()
-			sendCommand({ action = "set_done", taskId = taskId, isDone = not isDone })
-		end,
-	}))
 
 	local cardChildren = {
 		ui.row({ gap = 6, align = "center", justify = "space_between" }, {
-			ui.row({
-				key = "row-toggle-" .. taskId,
-				gap = 6,
-				align = "center",
-				flexGrow = 1,
-				onClick = function()
-					rowCtx.onToggleExpand(taskId)
-				end,
-			}, {
-				ui.glyph({
-					name = isExpanded and "chevron-down" or "chevron-right",
-					size = 13,
-					color = colors.onSurfaceMuted,
-				}),
-				ui.column({ gap = 2, flexGrow = 1 }, titleColChildren),
-			}),
+			ui.row({ gap = 6, align = "center", flexGrow = 1 }, leftCluster),
 			ui.row({ gap = 4, align = "center" }, actionButtons),
 		}),
 	}
@@ -206,56 +282,25 @@ function M.buildTaskRow(item, liveDeltaMs, colors, tomorrowStr, rowCtx)
 	end
 
 	if isExpanded then
-		local drawerChildren = {
-			ui.separator({ thickness = 1, color = colors.outline }),
-		}
-		if type(item.subtasks) == "table" and #item.subtasks > 0 then
-			for _, sub in ipairs(item.subtasks) do
-				table.insert(drawerChildren, buildSubtaskRow(sub, colors, sendCommand))
-			end
-		end
-
-		local isArmedDelete = (rowCtx.pendingDeleteTaskId == taskId)
-		local drawerActionLeft = {}
-		if not isDone then
-			table.insert(drawerActionLeft, ui.button({
-				key = "defer-" .. taskId,
-				glyph = "calendar-plus",
-				text = "Defer → Tomorrow",
-				controlSize = "sm",
-				variant = "outline",
-				onClick = function()
-					rowCtx.onDefer(taskId, tomorrowStr)
-				end,
-			}))
-		end
-		table.insert(drawerChildren, ui.row({ gap = 6, align = "center", justify = "space_between" }, {
-			ui.row({ gap = 4, align = "center" }, drawerActionLeft),
-			ui.button({
-				key = "delete-" .. taskId,
-				glyph = "trash",
-				text = isArmedDelete and "Confirm delete?" or "Delete",
-				controlSize = "sm",
-				variant = isArmedDelete and "destructive" or "ghost",
-				onClick = function()
-					rowCtx.onDeleteClick(taskId)
-				end,
-			}),
-		}))
-
-		table.insert(cardChildren, ui.column({ key = "drawer-" .. taskId, gap = 6 }, drawerChildren))
+		table.insert(cardChildren, M.buildTaskDrawer(item, colors, tomorrowStr, rowCtx))
 	end
 
-	return ui.column({
+	local cardProps = {
 		key = "task-" .. taskId,
-		gap = 5,
-		paddingH = 8,
-		paddingV = 6,
-		radius = 6,
+		gap = 6,
+		paddingH = 10,
+		paddingV = 8,
+		radius = 10,
 		fill = isActive and colors.primaryContainer or colors.surfaceCard,
-		border = isActive and colors.primary or colors.outline,
-		borderWidth = 1,
-	}, cardChildren)
+	}
+	if isActive or isExpanded or item.isOverdue == true then
+		cardProps.border = (isActive or isExpanded) and colors.primary or colors.error
+		cardProps.borderWidth = 1
+	else
+		cardProps.borderWidth = 0
+	end
+
+	return ui.column(cardProps, cardChildren)
 end
 
 return M

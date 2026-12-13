@@ -24,6 +24,7 @@ local SNOOZE_DURATION_MS = 600000 -- 10-minute snooze
 local MAX_PILL_ALERT_QUEUE = 25
 local DUE_ALERT_PRUNE_AGE_MS = 86400000 -- 24 hours
 local DUE_ALERT_PRUNE_THRESHOLD = 100
+local FULL_TASKS_REFRESH_INTERVAL_MS = 60000 -- 60s full /tasks?includeDone=true sync interval
 
 local state = {
 	connected = false,
@@ -57,7 +58,71 @@ local state = {
 	lastCmdBySender = {},
 	lastSnapshotFingerprint = nil,
 	cachedTodayView = nil,
+	doneTasksCache = {},
+	fullTasksFetchedAtMs = 0,
+	lastFullSyncDate = "",
+	lastOpenTaskIds = {},
 }
+
+local function resetTasksDeltaCache()
+	state.doneTasksCache = {}
+	state.fullTasksFetchedAtMs = 0
+	state.lastFullSyncDate = ""
+	state.lastOpenTaskIds = {}
+end
+
+local function applyFullTasks(tasks, fetchedAtMs, todayStr)
+	state.tasks = tasks
+	local doneCache = {}
+	local openIds = {}
+	for _, task in ipairs(tasks or {}) do
+		if type(task) == "table" and task.id ~= nil then
+			if task.isDone == true then
+				table.insert(doneCache, task)
+			else
+				openIds[tostring(task.id)] = true
+			end
+		end
+	end
+	state.doneTasksCache = doneCache
+	state.lastOpenTaskIds = openIds
+	state.fullTasksFetchedAtMs = fetchedAtMs
+	state.lastFullSyncDate = todayStr
+end
+
+local function mergeOpenTasksWithCache(openTasks)
+	local currentOpenIds = {}
+	for _, task in ipairs(openTasks or {}) do
+		if type(task) == "table" and task.id ~= nil then
+			currentOpenIds[tostring(task.id)] = true
+		end
+	end
+
+	for prevId in pairs(state.lastOpenTaskIds or {}) do
+		if not currentOpenIds[prevId] then
+			return false
+		end
+	end
+
+	local merged = {}
+	for _, task in ipairs(openTasks or {}) do
+		table.insert(merged, task)
+	end
+	local keptDone = {}
+	for _, doneTask in ipairs(state.doneTasksCache or {}) do
+		if type(doneTask) == "table" and doneTask.id ~= nil then
+			if not currentOpenIds[tostring(doneTask.id)] then
+				table.insert(merged, doneTask)
+				table.insert(keptDone, doneTask)
+			end
+		end
+	end
+
+	state.doneTasksCache = keptDone
+	state.lastOpenTaskIds = currentOpenIds
+	state.tasks = merged
+	return true
+end
 
 local getNowMs = TimeUtil.nowMs
 
@@ -551,6 +616,7 @@ pollAll = function(force)
 			state.connected = false
 			state.activeTask = nil
 			state.authRetryDone = false
+			resetTasksDeltaCache()
 			applyRateLimitIfNeeded(healthErr)
 			state.lastError = recordError(
 				"health",
@@ -607,17 +673,7 @@ pollAll = function(force)
 
 		-- Chain /tasks -> /current -> /tags so heavy /tasks JSON decoding stays minimal
 		-- inside its own HTTP callback and finishPoll() runs in the tiny /tags callback.
-		Api.getTasks(apiUrl, state.token, function(tasksErr, tasks)
-			if myGen ~= state.pollGeneration then
-				return
-			end
-			if tasksErr then
-				firstErr = firstErr or tasksErr
-				table.insert(pollErrors, { source = "poll:tasks", err = tasksErr })
-			else
-				state.tasks = tasks
-			end
-
+		local function continueAfterTasks()
 			Api.getCurrentTask(apiUrl, state.token, function(err, task)
 				if myGen ~= state.pollGeneration then
 					return
@@ -642,7 +698,51 @@ pollAll = function(force)
 					finishPoll()
 				end)
 			end)
-		end)
+		end
+
+		local todayStr = TimeUtil.getTodayDateString()
+		local needFullTasks = (force == true)
+			or (state.fullTasksFetchedAtMs == 0)
+			or (todayStr ~= state.lastFullSyncDate)
+			or ((pollStartedMs - state.fullTasksFetchedAtMs) >= FULL_TASKS_REFRESH_INTERVAL_MS)
+
+		Api.getTasks(apiUrl, state.token, function(tasksErr, tasks)
+			if myGen ~= state.pollGeneration then
+				return
+			end
+			if tasksErr then
+				firstErr = firstErr or tasksErr
+				table.insert(pollErrors, { source = "poll:tasks", err = tasksErr })
+				continueAfterTasks()
+				return
+			end
+
+			if needFullTasks then
+				applyFullTasks(tasks, pollStartedMs, todayStr)
+				continueAfterTasks()
+				return
+			end
+
+			if mergeOpenTasksWithCache(tasks) then
+				continueAfterTasks()
+				return
+			end
+
+			-- An open task disappeared externally (completed or deleted): immediately run
+			-- a full /tasks?includeDone=true sync within this poll so Done & loggedTotalMs stay accurate.
+			Api.getTasks(apiUrl, state.token, function(fullErr, fullTasks)
+				if myGen ~= state.pollGeneration then
+					return
+				end
+				if fullErr then
+					firstErr = firstErr or fullErr
+					table.insert(pollErrors, { source = "poll:tasks", err = fullErr })
+				else
+					applyFullTasks(fullTasks, pollStartedMs, todayStr)
+				end
+				continueAfterTasks()
+			end, true)
+		end, needFullTasks)
 	end)
 end
 
@@ -971,6 +1071,7 @@ function onConfigChanged()
 	state.rateLimitBackoffMs = 0
 	state.lastSnapshotFingerprint = nil
 	state.cachedTodayView = nil
+	resetTasksDeltaCache()
 	state.snoozedAlerts = {}
 	hideIdlePill()
 	state.token = ""

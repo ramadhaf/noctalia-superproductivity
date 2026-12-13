@@ -215,8 +215,9 @@ function M.checkHealth(baseUrl, cb)
 	end)
 end
 
-function M.getTasks(baseUrl, token, cb)
-	request(baseUrl, token, "GET", "/tasks?includeDone=true", nil, function(err, raw)
+function M.getTasks(baseUrl, token, cb, includeDone)
+	local endpoint = (includeDone == false) and "/tasks" or "/tasks?includeDone=true"
+	request(baseUrl, token, "GET", endpoint, nil, function(err, raw)
 		if err then
 			cb(err, {})
 			return

@@ -518,3 +518,168 @@ test("UI v2 Task 5 (Dynamic Island Idle Pill): single-row 420x48 capsule with be
     assert(moreLabel ~= nil and moreLabel.props.text == "+2" and moreLabel.props.color == "on_primary_container", "expected '+2' on_primary_container")
   `);
 });
+
+test("Regression (Horizontal Overflow): panel task cards, subtasks, focus hero, and error/tag bars bound label widths and clip overflow", () => {
+  runNoctaliaLua(`
+    local UiShared = require("./lib/ui_shared.luau")
+    local PanelRows = require("./lib/panel_rows.luau")
+    local colors = UiShared.themeColors()
+
+    local function findByKey(node, key)
+      if type(node) ~= "table" then return nil end
+      if type(node.props) == "table" and node.props.key == key then return node end
+      for _, c in ipairs(node.children or {}) do
+        local hit = findByKey(c, key)
+        if hit then return hit end
+      end
+      return nil
+    end
+
+    local function findFirstLabel(node)
+      if type(node) ~= "table" then return nil end
+      if node.kind == "label" then return node end
+      for _, c in ipairs(node.children or {}) do
+        local hit = findFirstLabel(c)
+        if hit then return hit end
+      end
+      return nil
+    end
+
+    local longTitle = string.rep("VeryLongTaskTitleSegment ", 10)
+    local longSubTitle = string.rep("VeryLongSubtaskSegment ", 8)
+    local rowCtx = {
+      expandedTaskId = "t-long",
+      pendingDeleteTaskId = nil,
+      sendCommand = function() end,
+      onToggleExpand = function() end,
+      onDefer = function() end,
+      onDeleteClick = function() end,
+    }
+    local longItem = {
+      id = "t-long",
+      title = longTitle,
+      isDone = false,
+      isActive = false,
+      isOverdue = true,
+      timeSpent = 1800000,
+      timeEstimate = 3600000,
+      subtasks = { { id = "s-long", title = longSubTitle, isDone = false } },
+      subtaskTotal = 1,
+      subtaskDone = 0,
+      tags = {
+        { id = "tg1", title = "ExtremelyLongTagNameOne" },
+        { id = "tg2", title = "ExtremelyLongTagNameTwo" },
+        { id = "tg3", title = "ExtremelyLongTagNameThree" },
+        { id = "tg4", title = "ExtremelyLongTagNameFour" },
+      },
+    }
+
+    local card = PanelRows.buildTaskRow(longItem, 0, colors, "2026-12-10", rowCtx)
+    assert(card.props.clip == true and card.props.minWidth == 0, "task card must set minWidth = 0 and clip = true to prevent border overflow")
+    local headerRow = card.children[1]
+    local leftClusterRow = headerRow.children[1]
+    assert(leftClusterRow.props.minWidth == 0 and leftClusterRow.props.clip == true, "leftCluster row must set minWidth = 0 and clip = true")
+
+    local toggleRow = findByKey(card, "row-toggle-t-long")
+    assert(toggleRow ~= nil and toggleRow.props.clip == true and toggleRow.props.minWidth == 0, "row-toggle must set minWidth = 0 and clip = true")
+    assert(toggleRow.children[1].props.minWidth == 0 and toggleRow.children[1].props.clip == true, "title column must set minWidth = 0 and clip = true")
+    local titleLabel = findFirstLabel(toggleRow)
+    assert(titleLabel ~= nil, "expected task title label")
+    assert(
+      type(titleLabel.props.maxWidth) == "number" and titleLabel.props.maxWidth > 0 and titleLabel.props.maxWidth <= 200,
+      "task title label with timeReadout+track must have bounded maxWidth <= 200, got: " .. tostring(titleLabel.props.maxWidth)
+    )
+    assert(
+      type(titleLabel.props.maxLines) == "number" and titleLabel.props.maxLines >= 1 and titleLabel.props.maxLines <= 3,
+      "task title label must bound maxLines, got: " .. tostring(titleLabel.props.maxLines)
+    )
+
+    local tagChip = findByKey(card, "tag-chip-t-long-tg1")
+    assert(tagChip ~= nil, "expected tag chip")
+    local tagLabel = findFirstLabel(tagChip)
+    assert(tagLabel ~= nil and #tagLabel.props.text <= 16, "tag chip text must be truncated, got: " .. tostring(tagLabel and tagLabel.props.text))
+    assert(findByKey(card, "tag-chip-t-long-tg4") == nil, "task card must cap visible tag chips to 3 to avoid badge row overflow")
+
+    local subRow = findByKey(card, "subtask-s-long")
+    assert(subRow ~= nil and subRow.props.clip == true, "subtask row must set clip = true")
+    assert(subRow.children[1].props.minWidth == 0 and subRow.children[1].props.clip == true, "subtask left row must set minWidth = 0 and clip = true")
+    local subLabel = findFirstLabel(subRow)
+    assert(
+      subLabel ~= nil and type(subLabel.props.maxWidth) == "number" and subLabel.props.maxWidth > 0 and subLabel.props.maxWidth <= 330,
+      "subtask title label must have bounded maxWidth <= 330, got: " .. tostring(subLabel and subLabel.props.maxWidth)
+    )
+    assert(
+      type(subLabel.props.maxLines) == "number" and subLabel.props.maxLines >= 1 and subLabel.props.maxLines <= 3,
+      "subtask title label must bound maxLines, got: " .. tostring(subLabel.props.maxLines)
+    )
+
+    -- Verify panel.luau Focus Hero, error strip, and tag filter bar also bound width and clip overflow
+    _test_host.stateStore.snapshot_json = noctalia.json.encode({
+      connected = true,
+      todayDate = "2026-12-09",
+      lastError = string.rep("LongErrorMessage ", 10),
+      activeTask = {
+        id = "a-long",
+        title = longTitle,
+        elapsedMs = 600000,
+        timeEstimate = 1800000,
+      },
+      tags = longItem.tags,
+      today = {
+        targetDate = "2026-12-09",
+        loggedTotalMs = 600000,
+        remainingMs = 1200000,
+        queued = { longItem },
+        done = {},
+        availableTags = longItem.tags,
+      },
+      yesterday = { targetDate = "2026-12-08", queued = {}, done = {}, availableTags = {} },
+    })
+
+    require("./panel.luau")
+    onOpen({})
+    local tree = _test_host.panel.lastTree
+    assert(tree ~= nil, "panel must render")
+    assert(
+      tree.props.flexGrow == 1 and tree.props.minHeight == 0 and tree.props.clip == true,
+      "panel root column must set flexGrow = 1, minHeight = 0, and clip = true so ui.scroll stays inside bottom border"
+    )
+    local scrollNode = nil
+    for _, ch in ipairs(tree.children or {}) do
+      if ch.kind == "scroll" then
+        scrollNode = ch
+        break
+      end
+    end
+    assert(
+      scrollNode ~= nil and scrollNode.props.flexGrow == 1 and scrollNode.props.minHeight == 0,
+      "panel task list ui.scroll must set flexGrow = 1 and minHeight = 0 to prevent bottom-border overflow"
+    )
+
+    local hero = findByKey(tree, "active-focus-banner")
+    assert(hero ~= nil and hero.props.clip == true, "active-focus-banner must set clip = true")
+    local heroToggle = findByKey(hero, "focus-hero-toggle")
+    assert(heroToggle ~= nil and heroToggle.props.clip == true and heroToggle.props.minWidth == 0, "focus-hero-toggle must set minWidth = 0 and clip = true")
+    local heroTitleRow = heroToggle.children[2]
+    local heroTitleLabel = findFirstLabel(heroTitleRow)
+    assert(
+      heroTitleLabel ~= nil and type(heroTitleLabel.props.maxWidth) == "number" and heroTitleLabel.props.maxWidth > 0 and heroTitleLabel.props.maxWidth <= 320,
+      "focus hero title must have bounded maxWidth <= 320, got: " .. tostring(heroTitleLabel and heroTitleLabel.props.maxWidth)
+    )
+    assert(
+      type(heroTitleLabel.props.maxLines) == "number" and heroTitleLabel.props.maxLines >= 1 and heroTitleLabel.props.maxLines <= 3,
+      "focus hero title must bound maxLines, got: " .. tostring(heroTitleLabel.props.maxLines)
+    )
+
+    local errStrip = findByKey(tree, "error-strip")
+    assert(errStrip ~= nil and errStrip.props.clip == true, "error-strip must set clip = true")
+    local errLabel = findFirstLabel(errStrip)
+    assert(
+      errLabel ~= nil and type(errLabel.props.maxWidth) == "number" and errLabel.props.maxWidth > 0 and errLabel.props.maxWidth <= 360,
+      "error-strip label must have bounded maxWidth <= 360, got: " .. tostring(errLabel and errLabel.props.maxWidth)
+    )
+
+    local tagBar = findByKey(tree, "tag-filter-bar")
+    assert(tagBar ~= nil and tagBar.props.clip == true, "tag-filter-bar must set clip = true")
+  `);
+});

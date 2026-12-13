@@ -26,7 +26,9 @@ local function buildMetricTile(key, labelText, valueText, colors, valueColor)
 		paddingV = 6,
 		radius = 8,
 		flexGrow = 1,
+		minWidth = 0,
 		fill = colors.surfaceCard,
+		clip = true,
 	}, {
 		ui.label({
 			text = labelText,
@@ -38,6 +40,8 @@ local function buildMetricTile(key, labelText, valueText, colors, valueColor)
 			fontSize = 11,
 			fontWeight = "bold",
 			color = valueColor or colors.onSurface,
+			maxWidth = 190,
+			maxLines = 1,
 		}),
 	})
 end
@@ -148,8 +152,10 @@ function M.buildProbeCard(probe, colors)
 					gap = 6,
 					align = "center",
 					justify = "space_between",
+					minWidth = 0,
+					clip = true,
 				}, {
-					ui.row({ gap = 6, align = "center", flexGrow = 1 }, {
+					ui.row({ gap = 6, align = "center", flexGrow = 1, minWidth = 0, clip = true }, {
 						ui.row({
 							key = "probe-badge-" .. stepId,
 							paddingH = 6,
@@ -169,6 +175,8 @@ function M.buildProbeCard(probe, colors)
 							fontSize = 11,
 							color = ok and colors.onSurface or colors.error,
 							flexGrow = 1,
+							maxWidth = 310,
+							maxLines = 2,
 						}),
 					}),
 					ui.label({
@@ -190,6 +198,7 @@ function M.buildProbeCard(probe, colors)
 		fill = colors.surfaceCard,
 		border = colors.outline,
 		borderWidth = 1,
+		clip = true,
 	}, cardChildren)
 end
 
@@ -280,16 +289,22 @@ function M.buildErrorLogView(snapshot, errorLog, colors, copyBtnText)
 					fill = colors.surfaceCard,
 					border = colors.outline,
 					borderWidth = 1,
+					minWidth = 0,
+					clip = true,
 				}, {
 					ui.label({
 						text = table.concat(metaParts, " · "),
 						fontSize = 11,
 						color = colors.onSurfaceMuted,
+						maxWidth = 400,
+						maxLines = 2,
 					}),
 					ui.label({
 						text = msg ~= "" and msg or "Unknown error",
 						fontSize = 12,
 						color = colors.error,
+						maxWidth = 400,
+						maxLines = 3,
 					}),
 				}))
 			end
@@ -359,9 +374,9 @@ function M.buildErrorLogView(snapshot, errorLog, colors, copyBtnText)
 	end
 
 	table.insert(viewChildren, ui.separator({ thickness = 1, color = colors.outline }))
-	table.insert(viewChildren, ui.scroll({ gap = 6, flexGrow = 1 }, entryNodes))
+	table.insert(viewChildren, ui.scroll({ gap = 6, flexGrow = 1, minHeight = 0 }, entryNodes))
 
-	return ui.column({ key = "error-log-view", gap = 8, flexGrow = 1 }, viewChildren)
+	return ui.column({ key = "error-log-view", gap = 8, flexGrow = 1, minHeight = 0, clip = true }, viewChildren)
 end
 
 return M

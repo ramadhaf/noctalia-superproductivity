@@ -6,6 +6,13 @@ local TimeUtil = require("./time_util.luau")
 
 local M = {}
 
+local MAX_TAG_CHIP_CHARS = 12
+local MAX_VISIBLE_TAG_CHIPS = 3
+local SUBTASK_TITLE_MAX_WIDTH = 240
+local TASK_TITLE_BASE_MAX_WIDTH = 316
+local TRACK_BTN_RESERVE = 38
+local TIME_READOUT_RESERVE = 96
+
 local function buildSubtaskRow(sub, colors, sendCommand)
 	local subId = tostring(sub.id)
 	local subActive = sub.isActive == true
@@ -47,8 +54,10 @@ local function buildSubtaskRow(sub, colors, sendCommand)
 		align = "center",
 		justify = "space_between",
 		fill = colors.surfaceHigh,
+		minWidth = 0,
+		clip = true,
 	}, {
-		ui.row({ gap = 6, align = "center", flexGrow = 1 }, {
+		ui.row({ gap = 6, align = "center", flexGrow = 1, minWidth = 0, clip = true }, {
 			ui.glyph({
 				name = subDone and "circle-check" or "circle",
 				size = 13,
@@ -59,6 +68,8 @@ local function buildSubtaskRow(sub, colors, sendCommand)
 				fontSize = 12,
 				fontWeight = subActive and "bold" or "normal",
 				color = subActive and colors.primary or (subDone and colors.onSurfaceMuted or colors.onSurface),
+				maxWidth = SUBTASK_TITLE_MAX_WIDTH,
+				maxLines = 2,
 			}),
 		}),
 		ui.row({ gap = 2, align = "center" }, btns),
@@ -187,14 +198,19 @@ function M.buildTaskRow(item, liveDeltaMs, colors, tomorrowStr, rowCtx)
 
 	if type(item.tags) == "table" then
 		for idx, tag in ipairs(item.tags) do
-			if idx <= 4 and type(tag) == "table" and tag.id then
+			if idx <= MAX_VISIBLE_TAG_CHIPS and type(tag) == "table" and tag.id then
 				local tid = tostring(tag.id)
+				local cleanTag = TimeUtil.truncateUtf8(
+					TimeUtil.sanitizeSingleLineText(tag.title or tid, 60),
+					MAX_TAG_CHIP_CHARS,
+					"…"
+				)
 				table.insert(
 					badgeNodes,
 					buildBadgePill(
 						"tag-chip-" .. taskId .. "-" .. tid,
 						nil,
-						"#" .. tostring(tag.title or tid),
+						"#" .. cleanTag,
 						colors.surfaceHigh,
 						colors.onSurfaceMuted
 					)
@@ -203,15 +219,25 @@ function M.buildTaskRow(item, liveDeltaMs, colors, tomorrowStr, rowCtx)
 		end
 	end
 
+	local titleMaxWidth = TASK_TITLE_BASE_MAX_WIDTH
+	if not isDone then
+		titleMaxWidth = titleMaxWidth - TRACK_BTN_RESERVE
+	end
+	if timeReadout ~= "" then
+		titleMaxWidth = titleMaxWidth - TIME_READOUT_RESERVE
+	end
+
 	local titleColChildren = {
 		ui.label({
 			text = TimeUtil.sanitizeSingleLineText(item.title, 300),
 			fontWeight = isActive and "bold" or "normal",
 			color = isActive and colors.primary or (isDone and colors.onSurfaceMuted or colors.onSurface),
+			maxWidth = titleMaxWidth,
+			maxLines = 2,
 		}),
 	}
 	if #badgeNodes > 0 then
-		table.insert(titleColChildren, ui.row({ gap = 4, align = "center" }, badgeNodes))
+		table.insert(titleColChildren, ui.row({ gap = 4, align = "center", minWidth = 0, clip = true }, badgeNodes))
 	end
 
 	local leftCluster = {
@@ -230,11 +256,13 @@ function M.buildTaskRow(item, liveDeltaMs, colors, tomorrowStr, rowCtx)
 			gap = 4,
 			align = "center",
 			flexGrow = 1,
+			minWidth = 0,
+			clip = true,
 			onClick = function()
 				rowCtx.onToggleExpand(taskId)
 			end,
 		}, {
-			ui.column({ gap = 3, flexGrow = 1 }, titleColChildren),
+			ui.column({ gap = 3, flexGrow = 1, minWidth = 0, clip = true }, titleColChildren),
 		}),
 	}
 
@@ -264,8 +292,8 @@ function M.buildTaskRow(item, liveDeltaMs, colors, tomorrowStr, rowCtx)
 	end
 
 	local cardChildren = {
-		ui.row({ gap = 6, align = "center", justify = "space_between" }, {
-			ui.row({ gap = 6, align = "center", flexGrow = 1 }, leftCluster),
+		ui.row({ gap = 6, align = "center", justify = "space_between", minWidth = 0, clip = true }, {
+			ui.row({ gap = 6, align = "center", flexGrow = 1, minWidth = 0, clip = true }, leftCluster),
 			ui.row({ gap = 4, align = "center" }, actionButtons),
 		}),
 	}
@@ -292,6 +320,8 @@ function M.buildTaskRow(item, liveDeltaMs, colors, tomorrowStr, rowCtx)
 		paddingV = 8,
 		radius = 10,
 		fill = isActive and colors.primaryContainer or colors.surfaceCard,
+		minWidth = 0,
+		clip = true,
 	}
 	if isActive or isExpanded or item.isOverdue == true then
 		cardProps.border = (isActive or isExpanded) and colors.primary or colors.error

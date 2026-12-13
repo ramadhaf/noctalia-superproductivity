@@ -50,8 +50,6 @@ entry = "service.luau"
 # Bar widget displaying active task/timer or queued count; toggles the panel on click
 [[widget]]
 id = "bar"
-name = "Super Productivity"
-description = "Shows the active Super Productivity task timer or today's queue count."
 entry = "widget.luau"
 
 # Interactive pop-up panel for Today/Yesterday task list and quick-add
@@ -64,8 +62,6 @@ height = 600
 # Passive read-only desktop sticky note showing Today's active & queued tasks on the wallpaper
 [[desktop_widget]]
 id = "sticky_note"
-name = "Super Productivity Sticky Note"
-description = "Read-only wallpaper sticky note showing today's active task timer and queued tasks."
 entry = "desktop_widget.luau"
 
 # Dynamic Island-style floating scheduled-alert reminder pill anchored top-center under the bar
@@ -74,7 +70,6 @@ id = "idle_pill"
 entry = "idle_pill.luau"
 layer = "overlay"
 anchors = ["top"]
-width = 420
-height = 48
-keyboard_focus = "none"
+width = 0
+height = 0
 margins = { top = 8 }

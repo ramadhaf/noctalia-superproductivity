@@ -211,7 +211,7 @@ local function buildQuickAddPreview(colors)
 	if #pills == 0 then
 		return nil
 	end
-	return ui.row({ key = "quick-add-preview", gap = 6, align = "center" }, pills)
+	return ui.row({ key = "quick-add-preview", gap = 6, align = "center", clip = true }, pills)
 end
 
 local renderPanel
@@ -307,17 +307,19 @@ local function buildFocusHero(activeTask, liveDeltaMs, colors, tomorrowStr, rowC
 	end
 
 	local focusBody = {
-		ui.row({ gap = 8, align = "center", justify = "space_between" }, {
+		ui.row({ gap = 8, align = "center", justify = "space_between", clip = true }, {
 			ui.column({
 				key = "focus-hero-toggle",
 				gap = 4,
 				flexGrow = 1,
+				minWidth = 0,
+				clip = true,
 				onClick = function()
 					rowCtx.onToggleExpand(activeId)
 				end,
 			}, {
-				ui.row({ gap = 6, align = "center" }, metaRowChildren),
-				ui.row({ gap = 5, align = "center" }, {
+				ui.row({ gap = 6, align = "center", clip = true }, metaRowChildren),
+				ui.row({ gap = 5, align = "center", clip = true }, {
 					ui.glyph({
 						name = isHeroExpanded and "chevron-down" or "chevron-right",
 						size = 13,
@@ -328,6 +330,8 @@ local function buildFocusHero(activeTask, liveDeltaMs, colors, tomorrowStr, rowC
 						fontWeight = "bold",
 						color = colors.onPrimaryContainer,
 						flexGrow = 1,
+						maxWidth = 285,
+						maxLines = 2,
 					}),
 				}),
 			}),
@@ -379,6 +383,7 @@ local function buildFocusHero(activeTask, liveDeltaMs, colors, tomorrowStr, rowC
 		fill = colors.primaryContainer,
 		border = colors.primary,
 		borderWidth = 1,
+		clip = true,
 	}, focusBody)
 end
 
@@ -644,9 +649,17 @@ renderPanel = function()
 				fill = colors.errorContainer,
 				border = colors.error,
 				borderWidth = 1,
+				clip = true,
 			}, {
 				ui.glyph({ name = "clock-off", size = 15, color = colors.onErrorContainer }),
-				ui.label({ text = errMsg, color = colors.onErrorContainer, fontSize = 12, flexGrow = 1 }),
+				ui.label({
+					text = errMsg,
+					color = colors.onErrorContainer,
+					fontSize = 12,
+					flexGrow = 1,
+					maxWidth = 400,
+					maxLines = 3,
+				}),
 			}),
 		}
 		if showErrorLog and #errorLog > 0 then
@@ -657,7 +670,7 @@ renderPanel = function()
 				table.insert(offlineChildren, probeNode)
 			end
 		end
-		panel.render(ui.column({ gap = 12, padding = 16 }, offlineChildren))
+		panel.render(ui.column({ gap = 12, padding = 16, flexGrow = 1, minHeight = 0, clip = true }, offlineChildren))
 		return
 	end
 
@@ -793,8 +806,16 @@ renderPanel = function()
 			radius = 8,
 			align = "center",
 			fill = colors.errorContainer,
+			clip = true,
 		}, {
-			ui.label({ text = cleanLastError, color = colors.onErrorContainer, fontSize = 12, flexGrow = 1 }),
+			ui.label({
+				text = cleanLastError,
+				color = colors.onErrorContainer,
+				fontSize = 12,
+				flexGrow = 1,
+				maxWidth = 340,
+				maxLines = 2,
+			}),
 			ui.button({
 				key = "error-strip-copy",
 				glyph = "copy",
@@ -809,7 +830,7 @@ renderPanel = function()
 
 	if showErrorLog then
 		table.insert(children, PanelDiagnostics.buildErrorLogView(snapshot, errorLog, colors, getCopyButtonText()))
-		panel.render(ui.column({ gap = 8, padding = 12 }, children))
+		panel.render(ui.column({ gap = 8, padding = 12, flexGrow = 1, minHeight = 0, clip = true }, children))
 		return
 	end
 
@@ -913,9 +934,14 @@ renderPanel = function()
 			if idx <= 6 then
 				local tid = tostring(tag.id)
 				local isSelected = (selectedTagId ~= nil and tostring(selectedTagId) == tid)
+				local cleanTag = TimeUtil.truncateUtf8(
+					TimeUtil.sanitizeSingleLineText(tag.title or tid, 60),
+					16,
+					"…"
+				)
 				table.insert(filterBtns, ui.button({
 					key = "tag-filter-" .. tid,
-					text = "#" .. tostring(tag.title or tid),
+					text = "#" .. cleanTag,
 					controlSize = "sm",
 					variant = isSelected and "primary" or "ghost",
 					onClick = function()
@@ -929,7 +955,7 @@ renderPanel = function()
 				}))
 			end
 		end
-		table.insert(children, ui.row({ key = "tag-filter-bar", gap = 4, align = "center" }, filterBtns))
+		table.insert(children, ui.row({ key = "tag-filter-bar", gap = 4, align = "center", clip = true }, filterBtns))
 	end
 
 	local rowNodes = {}
@@ -954,9 +980,9 @@ renderPanel = function()
 		end
 	end
 
-	table.insert(children, ui.scroll({ gap = 6, flexGrow = 1 }, rowNodes))
+	table.insert(children, ui.scroll({ gap = 6, flexGrow = 1, minHeight = 0 }, rowNodes))
 
-	panel.render(ui.column({ gap = 10, padding = 12 }, children))
+	panel.render(ui.column({ gap = 10, padding = 12, flexGrow = 1, minHeight = 0, clip = true }, children))
 end
 
 local function applySnapshotRaw(raw)

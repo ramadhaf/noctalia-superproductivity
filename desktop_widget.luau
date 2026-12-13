@@ -97,6 +97,8 @@ local function buildActiveCallout(colors, active, deltaMs)
 			fontSize = 12,
 			fontWeight = "bold",
 			color = colors.onPrimaryContainer,
+			maxWidth = 232,
+			maxLines = 2,
 		}),
 	}
 
@@ -119,6 +121,7 @@ local function buildActiveCallout(colors, active, deltaMs)
 		fill = colors.primaryContainer,
 		border = colors.primary,
 		borderWidth = 1,
+		clip = true,
 	}, calloutChildren)
 end
 
@@ -128,6 +131,7 @@ local function buildQueuedRow(colors, item, index)
 	local displayTitle = TimeUtil.truncateUtf8(cleanTitle, MAX_TASK_TITLE_CHARS, "…")
 	local estMs = math.max(0, tonumber(item.timeEstimate) or 0)
 
+	local hasRightBadge = (item.isOverdue == true or estMs > 0)
 	local rowChildren = {
 		ui.glyph({
 			name = "circle",
@@ -138,6 +142,8 @@ local function buildQueuedRow(colors, item, index)
 			text = displayTitle,
 			fontSize = 12,
 			color = colors.onSurface,
+			maxWidth = hasRightBadge and 172 or 224,
+			maxLines = 1,
 		}),
 	}
 
@@ -178,6 +184,8 @@ local function buildQueuedRow(colors, item, index)
 		key = "row-" .. idStr,
 		gap = 6,
 		align = "center",
+		minWidth = 0,
+		clip = true,
 	}, rowChildren)
 end
 
@@ -220,6 +228,8 @@ local function appendOfflineBody(colors, children)
 				text = cleanErr,
 				fontSize = 11,
 				color = colors.error,
+				maxWidth = 248,
+				maxLines = 3,
 			})
 		)
 	end
@@ -344,6 +354,7 @@ local function renderStickyNote()
 		fill = colors.surfaceCard,
 		border = colors.outline,
 		borderWidth = 1,
+		clip = true,
 	}, children))
 end
 

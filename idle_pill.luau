@@ -1,7 +1,7 @@
 --!nonstrict
 -- Declarative [[layer]] Dynamic Island scheduled-alert notification pill for Super Productivity.
 -- Floats top-center under the bar without stealing keyboard focus, showing the triggered
--- scheduled task reminder (snapshot.pillAlert) on a single 420x48 row with circular bell badge,
+-- scheduled task reminder (snapshot.pillAlert) on a single auto-height 420px capsule row with circular bell badge,
 -- scheduled time chip, redacted title, queue count badge, and Start / Snooze / Mark Done / Dismiss.
 -- Uses standard Lua/Luau-compatible syntax for Noctalia's Luau VM and local Lua behavioral tests.
 -- Sources:
@@ -13,6 +13,7 @@ local TimeUtil = require("./lib/time_util.luau")
 local UiShared = require("./lib/ui_shared.luau")
 
 local PILL_WIDTH = 420
+local PILL_INNER_WIDTH = PILL_WIDTH - 22
 local PILL_RADIUS = 24
 local MAX_TITLE_CHARS = 26
 
@@ -82,13 +83,36 @@ local function renderPill()
 		}))
 	end
 
-	table.insert(children, ui.label({
-		key = "pill-text",
-		text = pillTitle,
-		fontSize = 12,
-		fontWeight = "bold",
-		color = colors.onSurface,
+	local titleMaxWidth = PILL_INNER_WIDTH - 30 -- bell badge (24) + gap (6)
+	if scheduledTime ~= "" then
+		titleMaxWidth = titleMaxWidth - 50
+	end
+	if moreCount > 0 then
+		titleMaxWidth = titleMaxWidth - 34
+	end
+	if alertTaskId ~= nil then
+		titleMaxWidth = titleMaxWidth - 186
+	else
+		titleMaxWidth = titleMaxWidth - 36
+	end
+	titleMaxWidth = math.max(84, titleMaxWidth)
+
+	table.insert(children, ui.row({
+		key = "pill-text-wrap",
 		flexGrow = 1,
+		minWidth = 0,
+		align = "center",
+		clip = true,
+	}, {
+		ui.label({
+			key = "pill-text",
+			text = pillTitle,
+			fontSize = 12,
+			fontWeight = "bold",
+			color = colors.onSurface,
+			maxWidth = titleMaxWidth,
+			maxLines = 1,
+		}),
 	}))
 
 	if moreCount > 0 then
@@ -109,8 +133,6 @@ local function renderPill()
 			}),
 		}))
 	end
-
-	table.insert(children, ui.spacer({}))
 
 	if alertTaskId ~= nil then
 		table.insert(
@@ -177,11 +199,14 @@ local function renderPill()
 		fill = colors.surfaceCard,
 		border = colors.outline,
 		borderWidth = 1,
+		clip = true,
 	}, {
 		ui.row({
 			key = "idle-pill-row",
 			gap = 6,
 			align = "center",
+			minWidth = 0,
+			clip = true,
 		}, children),
 	}))
 end

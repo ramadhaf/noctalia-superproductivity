@@ -14,6 +14,8 @@ test("Dynamic Island Idle Pill contract: plugin.toml declares [[layer]] idle_pil
   assert.ok(layerBlock, "plugin.toml must declare a [[layer]] section");
   assert.match(layerBlock[0], /^id\s*=\s*"idle_pill"/m, "[[layer]] must declare id = \"idle_pill\"");
   assert.match(layerBlock[0], /^entry\s*=\s*"idle_pill\.luau"/m, "[[layer]] must declare entry = \"idle_pill.luau\"");
+  assert.match(layerBlock[0], /^width\s*=\s*0$/m, "[[layer]] must auto-size width = 0 to avoid clipping capsule borders");
+  assert.match(layerBlock[0], /^height\s*=\s*0$/m, "[[layer]] must auto-size height = 0 to avoid clipping bottom border");
   assert.match(layerBlock[0], /^margins\s*=\s*\{\s*top\s*=\s*8\s*\}/m, "[[layer]] must declare margins = { top = 8 }");
   assert.ok(fs.existsSync(IDLE_PILL_PATH), "idle_pill.luau must exist");
 });
@@ -94,9 +96,11 @@ test("Dynamic Island Scheduled-Alert Pill behavioral: handles nil/empty snapshot
     assert(type(tree.props.fill) == "string" and tree.props.fill ~= "", "capsule root must set fill color")
     assert(type(tree.props.border) == "string" and tree.props.border ~= "", "capsule root must set border color")
     assert(tree.props.borderWidth == 1, "capsule root must set borderWidth = 1")
+    assert(tree.props.clip == true, "capsule root must set clip = true")
     assert(type(tree.children) == "table" and #tree.children == 1, "capsule root must wrap a single inner row")
     local innerRow = tree.children[1]
     assert(innerRow.kind == "row", "capsule root child must be a ui.row, got " .. tostring(innerRow.kind))
+    assert(innerRow.props.clip == true and innerRow.props.minWidth == 0, "inner row must set minWidth = 0 and clip = true")
 
     local bellGlyphs = findNodes(innerRow, function(n)
       return n.kind == "glyph" and n.props.name == "bell"
@@ -126,6 +130,8 @@ test("Dynamic Island Scheduled-Alert Pill behavioral: handles nil/empty snapshot
       return n.kind == "label" and n.props.key == "pill-text"
     end)
     assert(#pillTexts == 1, "expected pill-text label inside inner ui.row")
+    assert(type(pillTexts[1].props.maxWidth) == "number" and pillTexts[1].props.maxWidth > 0 and pillTexts[1].props.maxWidth <= 140, "pill-text must bound maxWidth inside 420px pill, got: " .. tostring(pillTexts[1].props.maxWidth))
+    assert(pillTexts[1].props.maxLines == 1, "pill-text must set maxLines = 1")
 
     local moreBadges = findNodes(innerRow, function(n)
       return n.kind == "label" and n.props.key == "pill-more" and n.props.text == "+2"

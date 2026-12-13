@@ -17,6 +17,7 @@ local RATE_LIMIT_BASE_MS = 5000
 local RATE_LIMIT_MAX_MS = 60000
 local POLL_INFLIGHT_TIMEOUT_MS = 15000
 local POLL_FORCE_TIMEOUT_MS = 5000
+local TAGS_REFRESH_INTERVAL_MS = 60000
 local MAX_CMD_BYTES = 16384 -- 16 KB cap on state command payloads before json.decode
 local IDLE_PILL_LAYER_ID = "idle_pill"
 local DUE_ALERT_WINDOW_MS = 1800000 -- 30-minute catch-up trigger window
@@ -24,6 +25,7 @@ local SNOOZE_DURATION_MS = 600000 -- 10-minute snooze
 local MAX_PILL_ALERT_QUEUE = 25
 local DUE_ALERT_PRUNE_AGE_MS = 86400000 -- 24 hours
 local DUE_ALERT_PRUNE_THRESHOLD = 100
+local FULL_TASKS_REFRESH_INTERVAL_MS = 60000 -- 60s full /tasks?includeDone=true sync interval
 
 local state = {
 	connected = false,
@@ -32,6 +34,7 @@ local state = {
 	activeTask = nil,
 	tasks = {},
 	tags = {},
+	tagsFetchedAtMs = 0,
 	token = "",
 	tokenSource = "missing",
 	authRetryDone = false,
@@ -57,7 +60,71 @@ local state = {
 	lastCmdBySender = {},
 	lastSnapshotFingerprint = nil,
 	cachedTodayView = nil,
+	doneTasksCache = {},
+	fullTasksFetchedAtMs = 0,
+	lastFullSyncDate = "",
+	lastOpenTaskIds = {},
 }
+
+local function resetTasksDeltaCache()
+	state.doneTasksCache = {}
+	state.fullTasksFetchedAtMs = 0
+	state.lastFullSyncDate = ""
+	state.lastOpenTaskIds = {}
+end
+
+local function applyFullTasks(tasks, fetchedAtMs, todayStr)
+	state.tasks = tasks
+	local doneCache = {}
+	local openIds = {}
+	for _, task in ipairs(tasks or {}) do
+		if type(task) == "table" and task.id ~= nil then
+			if task.isDone == true then
+				table.insert(doneCache, task)
+			else
+				openIds[tostring(task.id)] = true
+			end
+		end
+	end
+	state.doneTasksCache = doneCache
+	state.lastOpenTaskIds = openIds
+	state.fullTasksFetchedAtMs = fetchedAtMs
+	state.lastFullSyncDate = todayStr
+end
+
+local function mergeOpenTasksWithCache(openTasks)
+	local currentOpenIds = {}
+	for _, task in ipairs(openTasks or {}) do
+		if type(task) == "table" and task.id ~= nil then
+			currentOpenIds[tostring(task.id)] = true
+		end
+	end
+
+	for prevId in pairs(state.lastOpenTaskIds or {}) do
+		if not currentOpenIds[prevId] then
+			return false
+		end
+	end
+
+	local merged = {}
+	for _, task in ipairs(openTasks or {}) do
+		table.insert(merged, task)
+	end
+	local keptDone = {}
+	for _, doneTask in ipairs(state.doneTasksCache or {}) do
+		if type(doneTask) == "table" and doneTask.id ~= nil then
+			if not currentOpenIds[tostring(doneTask.id)] then
+				table.insert(merged, doneTask)
+				table.insert(keptDone, doneTask)
+			end
+		end
+	end
+
+	state.doneTasksCache = keptDone
+	state.lastOpenTaskIds = currentOpenIds
+	state.tasks = merged
+	return true
+end
 
 local getNowMs = TimeUtil.nowMs
 
@@ -517,7 +584,8 @@ local function handleAuthFailureIfNeeded(err)
 	return false
 end
 
-pollAll = function(force)
+pollAll = function(force, opts)
+	local pollOpts = type(opts) == "table" and opts or nil
 	local pollStartedMs = getNowMs()
 	if state.pollInFlight then
 		local elapsedMs = pollStartedMs - (state.pollStartedMs or 0)
@@ -543,32 +611,30 @@ pollAll = function(force)
 		refreshToken()
 	end
 
-	Api.checkHealth(apiUrl, function(healthErr, healthy)
-		if myGen ~= state.pollGeneration then
-			return
+	local function handleOffline(err, fallbackMsg)
+		state.connected = false
+		state.activeTask = nil
+		state.authRetryDone = false
+		state.tagsFetchedAtMs = 0
+		resetTasksDeltaCache()
+		applyRateLimitIfNeeded(err)
+		state.lastError = recordError(
+			"health",
+			err or { status = 0, method = "GET", endpoint = "/health", message = fallbackMsg or "Super Productivity is offline" },
+			fallbackMsg or "Super Productivity is offline"
+		)
+		state.token = ""
+		state.pollInFlight = false
+		state.lastPollDurationMs = math.max(0, math.floor(getNowMs() - pollStartedMs))
+		updatePollSchedule()
+		publishSnapshot(force == true)
+		if state.pendingRepoll then
+			state.pendingRepoll = false
+			pollAll(true)
 		end
-		if healthErr or not healthy then
-			state.connected = false
-			state.activeTask = nil
-			state.authRetryDone = false
-			applyRateLimitIfNeeded(healthErr)
-			state.lastError = recordError(
-				"health",
-				healthErr or { status = 0, method = "GET", endpoint = "/health", message = "Super Productivity is offline" },
-				"Super Productivity is offline"
-			)
-			state.token = ""
-			state.pollInFlight = false
-			state.lastPollDurationMs = math.max(0, math.floor(getNowMs() - pollStartedMs))
-			updatePollSchedule()
-			publishSnapshot(force == true)
-			if state.pendingRepoll then
-				state.pendingRepoll = false
-				pollAll(true)
-			end
-			return
-		end
+	end
 
+	local function runDataPoll()
 		state.connected = true
 		local firstErr = nil
 		local pollErrors = {}
@@ -605,19 +671,17 @@ pollAll = function(force)
 			end
 		end
 
-		-- Chain /tasks -> /current -> /tags so heavy /tasks JSON decoding stays minimal
-		-- inside its own HTTP callback and finishPoll() runs in the tiny /tags callback.
-		Api.getTasks(apiUrl, state.token, function(tasksErr, tasks)
-			if myGen ~= state.pollGeneration then
-				return
-			end
-			if tasksErr then
-				firstErr = firstErr or tasksErr
-				table.insert(pollErrors, { source = "poll:tasks", err = tasksErr })
-			else
-				state.tasks = tasks
-			end
+		local forceFetchTags = (force == true)
+		if pollOpts and pollOpts.fetchTags ~= nil then
+			forceFetchTags = (pollOpts.fetchTags == true)
+		end
+		local shouldFetchTags = forceFetchTags
+			or (state.tagsFetchedAtMs == 0)
+			or ((pollStartedMs - state.tagsFetchedAtMs) >= TAGS_REFRESH_INTERVAL_MS)
 
+		-- Chain /tasks -> /current (-> /tags when TTL expired or forced) so heavy /tasks JSON decoding
+		-- stays minimal inside its own HTTP callback and finishPoll() runs in a tiny callback.
+		local function continueAfterTasks()
 			Api.getCurrentTask(apiUrl, state.token, function(err, task)
 				if myGen ~= state.pollGeneration then
 					return
@@ -629,20 +693,99 @@ pollAll = function(force)
 					state.activeTask = task
 				end
 
-				Api.getTags(apiUrl, state.token, function(tagsErr, tags)
-					if myGen ~= state.pollGeneration then
+				if shouldFetchTags then
+					Api.getTags(apiUrl, state.token, function(tagsErr, tags)
+						if myGen ~= state.pollGeneration then
+							return
+						end
+						if tagsErr then
+							firstErr = firstErr or tagsErr
+							table.insert(pollErrors, { source = "poll:tags", err = tagsErr })
+						else
+							state.tags = tags
+							state.tagsFetchedAtMs = pollStartedMs
+						end
+						finishPoll()
+					end)
+				else
+					finishPoll()
+				end
+			end)
+		end
+
+		local todayStr = TimeUtil.getTodayDateString()
+		local forceFullTasks = (force == true)
+		if pollOpts and pollOpts.fullTasks ~= nil then
+			forceFullTasks = (pollOpts.fullTasks == true)
+		end
+		local needFullTasks = forceFullTasks
+			or (state.fullTasksFetchedAtMs == 0)
+			or (todayStr ~= state.lastFullSyncDate)
+			or ((pollStartedMs - state.fullTasksFetchedAtMs) >= FULL_TASKS_REFRESH_INTERVAL_MS)
+
+		Api.getTasks(apiUrl, state.token, function(tasksErr, tasks)
+			if myGen ~= state.pollGeneration then
+				return
+			end
+			if tasksErr then
+				if (tonumber(tasksErr.status) or 0) == 0 then
+					handleOffline(tasksErr, "Super Productivity is offline")
+					return
+				end
+				firstErr = firstErr or tasksErr
+				table.insert(pollErrors, { source = "poll:tasks", err = tasksErr })
+				continueAfterTasks()
+				return
+			end
+
+			if needFullTasks then
+				applyFullTasks(tasks, pollStartedMs, todayStr)
+				continueAfterTasks()
+				return
+			end
+
+			if mergeOpenTasksWithCache(tasks) then
+				continueAfterTasks()
+				return
+			end
+
+			-- An open task disappeared externally (completed or deleted): immediately run
+			-- a full /tasks?includeDone=true sync within this poll so Done & loggedTotalMs stay accurate.
+			Api.getTasks(apiUrl, state.token, function(fullErr, fullTasks)
+				if myGen ~= state.pollGeneration then
+					return
+				end
+				if fullErr then
+					if (tonumber(fullErr.status) or 0) == 0 then
+						handleOffline(fullErr, "Super Productivity is offline")
 						return
 					end
-					if tagsErr then
-						firstErr = firstErr or tagsErr
-						table.insert(pollErrors, { source = "poll:tags", err = tagsErr })
-					else
-						state.tags = tags
-					end
-					finishPoll()
-				end)
-			end)
-		end)
+					firstErr = firstErr or fullErr
+					table.insert(pollErrors, { source = "poll:tasks", err = fullErr })
+				else
+					applyFullTasks(fullTasks, pollStartedMs, todayStr)
+				end
+				continueAfterTasks()
+			end, true)
+		end, needFullTasks)
+	end
+
+	-- Skip redundant GET /health probes while already connected; offline backoff
+	-- still probes /health first so unreachable retries hit only the tiny endpoint.
+	if state.connected then
+		runDataPoll()
+		return
+	end
+
+	Api.checkHealth(apiUrl, function(healthErr, healthy)
+		if myGen ~= state.pollGeneration then
+			return
+		end
+		if healthErr or not healthy then
+			handleOffline(healthErr, "Super Productivity is offline")
+			return
+		end
+		runDataPoll()
 	end)
 end
 
@@ -821,7 +964,10 @@ local function handleCommand(cmd, defaultSender)
 		if isQuickAdd == true then
 			state.quickAddSuccessSeq = state.quickAddSuccessSeq + 1
 		end
-		pollAll(true)
+		-- Targeted post-mutation sync: start/stop/defer/quick_add do not alter completed tasks or tags;
+		-- set_done/delete refresh completed tasks while still honoring the /tags TTL cache.
+		local affectsDone = (actionName == "set_done" or actionName == "delete")
+		pollAll(true, { fullTasks = affectsDone, fetchTags = false })
 	end
 
 	local function onMutationDone(err)
@@ -971,6 +1117,8 @@ function onConfigChanged()
 	state.rateLimitBackoffMs = 0
 	state.lastSnapshotFingerprint = nil
 	state.cachedTodayView = nil
+	state.tagsFetchedAtMs = 0
+	resetTasksDeltaCache()
 	state.snoozedAlerts = {}
 	hideIdlePill()
 	state.token = ""

@@ -17,6 +17,7 @@ local RATE_LIMIT_BASE_MS = 5000
 local RATE_LIMIT_MAX_MS = 60000
 local POLL_INFLIGHT_TIMEOUT_MS = 15000
 local POLL_FORCE_TIMEOUT_MS = 5000
+local TAGS_REFRESH_INTERVAL_MS = 60000
 local MAX_CMD_BYTES = 16384 -- 16 KB cap on state command payloads before json.decode
 local IDLE_PILL_LAYER_ID = "idle_pill"
 local DUE_ALERT_WINDOW_MS = 1800000 -- 30-minute catch-up trigger window
@@ -32,6 +33,7 @@ local state = {
 	activeTask = nil,
 	tasks = {},
 	tags = {},
+	tagsFetchedAtMs = 0,
 	token = "",
 	tokenSource = "missing",
 	authRetryDone = false,
@@ -551,6 +553,7 @@ pollAll = function(force)
 			state.connected = false
 			state.activeTask = nil
 			state.authRetryDone = false
+			state.tagsFetchedAtMs = 0
 			applyRateLimitIfNeeded(healthErr)
 			state.lastError = recordError(
 				"health",
@@ -605,8 +608,12 @@ pollAll = function(force)
 			end
 		end
 
-		-- Chain /tasks -> /current -> /tags so heavy /tasks JSON decoding stays minimal
-		-- inside its own HTTP callback and finishPoll() runs in the tiny /tags callback.
+		local shouldFetchTags = (force == true)
+			or (state.tagsFetchedAtMs == 0)
+			or ((pollStartedMs - state.tagsFetchedAtMs) >= TAGS_REFRESH_INTERVAL_MS)
+
+		-- Chain /tasks -> /current (-> /tags when TTL expired or forced) so heavy /tasks JSON decoding
+		-- stays minimal inside its own HTTP callback and finishPoll() runs in a tiny callback.
 		Api.getTasks(apiUrl, state.token, function(tasksErr, tasks)
 			if myGen ~= state.pollGeneration then
 				return
@@ -629,18 +636,23 @@ pollAll = function(force)
 					state.activeTask = task
 				end
 
-				Api.getTags(apiUrl, state.token, function(tagsErr, tags)
-					if myGen ~= state.pollGeneration then
-						return
-					end
-					if tagsErr then
-						firstErr = firstErr or tagsErr
-						table.insert(pollErrors, { source = "poll:tags", err = tagsErr })
-					else
-						state.tags = tags
-					end
+				if shouldFetchTags then
+					Api.getTags(apiUrl, state.token, function(tagsErr, tags)
+						if myGen ~= state.pollGeneration then
+							return
+						end
+						if tagsErr then
+							firstErr = firstErr or tagsErr
+							table.insert(pollErrors, { source = "poll:tags", err = tagsErr })
+						else
+							state.tags = tags
+							state.tagsFetchedAtMs = pollStartedMs
+						end
+						finishPoll()
+					end)
+				else
 					finishPoll()
-				end)
+				end
 			end)
 		end)
 	end)
@@ -971,6 +983,7 @@ function onConfigChanged()
 	state.rateLimitBackoffMs = 0
 	state.lastSnapshotFingerprint = nil
 	state.cachedTodayView = nil
+	state.tagsFetchedAtMs = 0
 	state.snoozedAlerts = {}
 	hideIdlePill()
 	state.token = ""

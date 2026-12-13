@@ -543,32 +543,28 @@ pollAll = function(force)
 		refreshToken()
 	end
 
-	Api.checkHealth(apiUrl, function(healthErr, healthy)
-		if myGen ~= state.pollGeneration then
-			return
+	local function handleOffline(err, fallbackMsg)
+		state.connected = false
+		state.activeTask = nil
+		state.authRetryDone = false
+		applyRateLimitIfNeeded(err)
+		state.lastError = recordError(
+			"health",
+			err or { status = 0, method = "GET", endpoint = "/health", message = fallbackMsg or "Super Productivity is offline" },
+			fallbackMsg or "Super Productivity is offline"
+		)
+		state.token = ""
+		state.pollInFlight = false
+		state.lastPollDurationMs = math.max(0, math.floor(getNowMs() - pollStartedMs))
+		updatePollSchedule()
+		publishSnapshot(force == true)
+		if state.pendingRepoll then
+			state.pendingRepoll = false
+			pollAll(true)
 		end
-		if healthErr or not healthy then
-			state.connected = false
-			state.activeTask = nil
-			state.authRetryDone = false
-			applyRateLimitIfNeeded(healthErr)
-			state.lastError = recordError(
-				"health",
-				healthErr or { status = 0, method = "GET", endpoint = "/health", message = "Super Productivity is offline" },
-				"Super Productivity is offline"
-			)
-			state.token = ""
-			state.pollInFlight = false
-			state.lastPollDurationMs = math.max(0, math.floor(getNowMs() - pollStartedMs))
-			updatePollSchedule()
-			publishSnapshot(force == true)
-			if state.pendingRepoll then
-				state.pendingRepoll = false
-				pollAll(true)
-			end
-			return
-		end
+	end
 
+	local function runDataPoll()
 		state.connected = true
 		local firstErr = nil
 		local pollErrors = {}
@@ -612,6 +608,10 @@ pollAll = function(force)
 				return
 			end
 			if tasksErr then
+				if (tonumber(tasksErr.status) or 0) == 0 then
+					handleOffline(tasksErr, "Super Productivity is offline")
+					return
+				end
 				firstErr = firstErr or tasksErr
 				table.insert(pollErrors, { source = "poll:tasks", err = tasksErr })
 			else
@@ -643,6 +643,24 @@ pollAll = function(force)
 				end)
 			end)
 		end)
+	end
+
+	-- Skip redundant GET /health probes while already connected; offline backoff
+	-- still probes /health first so unreachable retries hit only the tiny endpoint.
+	if state.connected then
+		runDataPoll()
+		return
+	end
+
+	Api.checkHealth(apiUrl, function(healthErr, healthy)
+		if myGen ~= state.pollGeneration then
+			return
+		end
+		if healthErr or not healthy then
+			handleOffline(healthErr, "Super Productivity is offline")
+			return
+		end
+		runDataPoll()
 	end)
 end
 

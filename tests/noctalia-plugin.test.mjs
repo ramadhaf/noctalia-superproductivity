@@ -2057,10 +2057,10 @@ test("Scheduled Alert Pill (Service): never fires on idle, shows idle_pill on du
     }
 
     _test_host.httpHandler = function(req)
+      if not healthy then
+        return { ok = false, status = 0, body = "" }
+      end
       if req.url:find("/health", 1, true) then
-        if not healthy then
-          return { ok = false, status = 0, body = "" }
-        end
         return { ok = true, status = 200, body = '{"ok":true}' }
       elseif req.method == "POST" and req.url:find("/task-control/current", 1, true) then
         local body = noctalia.json.decode(req.body or "{}")
@@ -2238,8 +2238,8 @@ test("Quick-Add Time (Task 5 — Service): passes nowMs to QuickAdd.parse for du
     }
 
     _test_host.httpHandler = function(req)
+      if not healthy then return { ok = false, status = 0, body = "" } end
       if req.url:find("/health", 1, true) then
-        if not healthy then return { ok = false, status = 0, body = "" } end
         return { ok = true, status = 200, body = '{"ok":true}' }
       elseif req.method == "POST" and req.url:find("/tasks", 1, true) then
         table.insert(createdPayloads, noctalia.json.decode(req.body or "{}"))
@@ -2521,8 +2521,8 @@ test("Fingerprint Skip (Service): skips unchanged snapshot_json republish while 
     local healthy = true
 
     _test_host.httpHandler = function(req)
+      if not healthy then return { ok = false, status = 0, body = "" } end
       if req.url:find("/health", 1, true) then
-        if not healthy then return { ok = false, status = 0, body = "" } end
         return { ok = true, status = 200, body = '{"ok":true}' }
       elseif req.url:find("/tasks", 1, true) then
         return { ok = true, status = 200, body = noctalia.json.encode(tasks) }

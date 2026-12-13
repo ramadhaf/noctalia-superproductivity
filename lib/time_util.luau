@@ -263,6 +263,21 @@ function M.isSafeForBearerToken(rawUrl)
 	return lower == "127.0.0.1" or lower == "localhost" or lower == "::1" or lower == "0:0:0:0:0:0:0:1"
 end
 
+function M.redactCredentialPatterns(text)
+	if type(text) ~= "string" or text == "" then
+		return ""
+	end
+	-- Linear-time Lua patterns (no nested quantifiers) redacting common auth headers and query secrets
+	local out = text:gsub("[Bb][Ee][Aa][Rr][Ee][Rr]%s+%S+", "Bearer [REDACTED]")
+	out = out:gsub("[Bb][Aa][Ss][Ii][Cc]%s+%S+", "Basic [REDACTED]")
+	out = out:gsub("[Xx]%-[Aa][Pp][Ii]%-[Kk][Ee][Yy]%s*:%s*%S+", "X-API-Key: [REDACTED]")
+	out = out:gsub("[Ss][Ee][Tt]%-[Cc][Oo][Oo][Kk][Ii][Ee]%s*:%s*[^\r\n|]+", "Set-Cookie: [REDACTED]")
+	out = out:gsub("[Cc][Oo][Oo][Kk][Ii][Ee]%s*:%s*[^\r\n|]+", "Cookie: [REDACTED]")
+	out = out:gsub("([%?&][Tt][Oo][Kk][Ee][Nn]=)[^&%s#]+", "%1[REDACTED]")
+	out = out:gsub("([%?&][Aa][Pp][Ii]_?[Kk][Ee][Yy]=)[^&%s#]+", "%1[REDACTED]")
+	return out
+end
+
 function M.sanitizeErrorSnippet(rawText, maxLen)
 	local limit = maxLen or 180
 	local raw = tostring(rawText or "")
@@ -274,7 +289,7 @@ function M.sanitizeErrorSnippet(rawText, maxLen)
 	if text == "" then
 		return ""
 	end
-	text = text:gsub("[Bb][Ee][Aa][Rr][Ee][Rr]%s+[%w%._%-~%+/=]+", "Bearer [REDACTED]")
+	text = M.redactCredentialPatterns(text)
 	text = text:gsub("[%z\1-\31\127]+", " ")
 	text = M.trim((text:gsub("%s+", " ")))
 	return M.truncateUtf8(text, limit, "…")

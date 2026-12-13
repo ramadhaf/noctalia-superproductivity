@@ -59,16 +59,6 @@ local function replacePlain(text, needle, replacement)
 	return table.concat(out)
 end
 
-local function redactAuthSchemes(text)
-	if type(text) ~= "string" or text == "" then
-		return ""
-	end
-	-- Linear-time Lua patterns (no nested quantifiers) redacting case-insensitive Bearer/Basic credentials
-	local out = text:gsub("[Bb][Ee][Aa][Rr][Ee][Rr]%s+%S+", "Bearer [REDACTED]")
-	out = out:gsub("[Bb][Aa][Ss][Ii][Cc]%s+%S+", "Basic [REDACTED]")
-	return out
-end
-
 function M.redactSecrets(rawText, activeToken, maxChars)
 	local clean = TimeUtil.sanitizeSingleLineText(rawText)
 	if clean == "" then
@@ -78,7 +68,7 @@ function M.redactSecrets(rawText, activeToken, maxChars)
 	if token ~= "" then
 		clean = replacePlain(clean, token, "[REDACTED]")
 	end
-	clean = redactAuthSchemes(clean)
+	clean = TimeUtil.redactCredentialPatterns(clean)
 	if maxChars and maxChars > 0 then
 		return TimeUtil.truncateUtf8(clean, maxChars)
 	end

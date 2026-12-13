@@ -2,3 +2,10 @@ noctalia.d.luau
 .DS_Store
 *.swp
 .scratch/
+
+# Environment & secrets
+.env
+.env.*
+*.pem
+*.key
+local-rest-api-token

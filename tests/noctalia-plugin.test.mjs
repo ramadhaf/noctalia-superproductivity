@@ -2700,3 +2700,30 @@ test("Scheduled Alert Pill v2 (Service): reschedule auto-hide, FIFO queue with m
     assert(#_test_host.notifyCalls == 0, "must remain completely silent (zero noctalia.notify calls)")
   `);
 });
+
+test("Security Hardening (NSP-04): TimeUtil.sanitizeErrorSnippet and ErrorLog.redactSecrets redact Basic, X-API-Key, Cookie, Set-Cookie, and token/api_key query params", () => {
+  runNoctaliaLua(`
+    local TimeUtil = require("./lib/time_util.luau")
+    local ErrorLog = require("./lib/error_log.luau")
+
+    local sample = "Basic dXNlcjpwYXNz | X-API-Key: key_secret_999 | Cookie: sid=cook_secret_1; session=cook_secret_2 | Set-Cookie: auth=set_secret_2; HttpOnly | https://host/api?token=qtok_secret_3&api_key=qkey_secret_4"
+
+    local snippet = TimeUtil.sanitizeErrorSnippet(sample, 400)
+    assert(snippet:find("dXNlcjpwYXNz", 1, true) == nil, "sanitizeErrorSnippet must redact Basic: " .. snippet)
+    assert(snippet:find("key_secret_999", 1, true) == nil, "sanitizeErrorSnippet must redact X-API-Key: " .. snippet)
+    assert(snippet:find("cook_secret_1", 1, true) == nil, "sanitizeErrorSnippet must redact Cookie: " .. snippet)
+    assert(snippet:find("cook_secret_2", 1, true) == nil, "sanitizeErrorSnippet must redact subsequent Cookie values: " .. snippet)
+    assert(snippet:find("set_secret_2", 1, true) == nil, "sanitizeErrorSnippet must redact Set-Cookie: " .. snippet)
+    assert(snippet:find("qtok_secret_3", 1, true) == nil, "sanitizeErrorSnippet must redact token= param: " .. snippet)
+    assert(snippet:find("qkey_secret_4", 1, true) == nil, "sanitizeErrorSnippet must redact api_key= param: " .. snippet)
+
+    local redacted = ErrorLog.redactSecrets(sample, "", 400)
+    assert(redacted:find("dXNlcjpwYXNz", 1, true) == nil, "ErrorLog.redactSecrets must redact Basic: " .. redacted)
+    assert(redacted:find("key_secret_999", 1, true) == nil, "ErrorLog.redactSecrets must redact X-API-Key: " .. redacted)
+    assert(redacted:find("cook_secret_1", 1, true) == nil, "ErrorLog.redactSecrets must redact Cookie: " .. redacted)
+    assert(redacted:find("cook_secret_2", 1, true) == nil, "ErrorLog.redactSecrets must redact subsequent Cookie values: " .. redacted)
+    assert(redacted:find("set_secret_2", 1, true) == nil, "ErrorLog.redactSecrets must redact Set-Cookie: " .. redacted)
+    assert(redacted:find("qtok_secret_3", 1, true) == nil, "ErrorLog.redactSecrets must redact token= param: " .. redacted)
+    assert(redacted:find("qkey_secret_4", 1, true) == nil, "ErrorLog.redactSecrets must redact api_key= param: " .. redacted)
+  `);
+});

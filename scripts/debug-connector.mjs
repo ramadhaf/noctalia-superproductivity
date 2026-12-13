@@ -16,9 +16,12 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 
 const DEFAULT_URL = "http://127.0.0.1:3876";
 const PLUGIN_ID = "superproductivity/widget";
+export const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
+export const MAX_LOG_READ_BYTES = 256 * 1024;
 
 function parseArgs(argv) {
   let apiUrl = process.env.SP_API_URL || DEFAULT_URL;
@@ -39,13 +42,25 @@ function parseArgs(argv) {
   return { apiUrl: apiUrl.replace(/\/+$/, ""), asJson };
 }
 
-function isSafeForBearerToken(rawUrl) {
+export function validateApiUrl(rawUrl) {
+  if (typeof rawUrl !== "string") return "";
+  const trimmed = rawUrl.trim();
+  if (!trimmed || /[\x00-\x1f\x7f\s?#]/.test(trimmed)) return "";
   let parsed;
   try {
-    parsed = new URL(rawUrl);
+    parsed = new URL(trimmed);
   } catch {
-    return false;
+    return "";
   }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return "";
+  if (parsed.username || parsed.password || parsed.search || parsed.hash) return "";
+  return trimmed.replace(/\/+$/, "");
+}
+
+function isSafeForBearerToken(rawUrl) {
+  const clean = validateApiUrl(rawUrl);
+  if (!clean) return false;
+  const parsed = new URL(clean);
   if (parsed.protocol === "https:") return true;
   if (parsed.protocol !== "http:") return false;
   const host = parsed.hostname.toLowerCase();
@@ -181,11 +196,56 @@ function resolveToken() {
   return { token: "", source: "missing", path: xdgTokenPath };
 }
 
-async function probeEndpoint(baseUrl, token, endpoint) {
+async function readBoundedResponseText(res, maxBytes) {
+  const contentLength = Number(res.headers?.get("content-length"));
+  if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+    return { ok: false, error: `HTTP response too large (> ${maxBytes} bytes)` };
+  }
+  if (res.body && typeof res.body.getReader === "function") {
+    const reader = res.body.getReader();
+    const chunks = [];
+    let total = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        total += value.byteLength;
+        if (total > maxBytes) {
+          await reader.cancel().catch(() => {});
+          return { ok: false, error: `HTTP response too large (> ${maxBytes} bytes)` };
+        }
+        chunks.push(value);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    const buf = Buffer.concat(chunks, total);
+    return { ok: true, text: buf.toString("utf8"), bytes: total };
+  }
+  const text = await res.text();
+  const bytes = Buffer.byteLength(text, "utf8");
+  if (bytes > maxBytes) {
+    return { ok: false, error: `HTTP response too large (> ${maxBytes} bytes)` };
+  }
+  return { ok: true, text, bytes };
+}
+
+export async function probeEndpoint(baseUrl, token, endpoint, fetchImpl = fetch) {
   const started = Date.now();
+  const cleanBase = validateApiUrl(baseUrl);
+  if (!cleanBase) {
+    return {
+      endpoint,
+      ok: false,
+      status: 0,
+      ms: 0,
+      bytes: 0,
+      error: "Invalid API URL (must be http:// or https:// without userinfo/query/fragment)",
+    };
+  }
   const headers = { Accept: "application/json" };
   if (token) {
-    if (!isSafeForBearerToken(baseUrl)) {
+    if (!isSafeForBearerToken(cleanBase)) {
       return {
         endpoint,
         ok: false,
@@ -199,13 +259,25 @@ async function probeEndpoint(baseUrl, token, endpoint) {
   }
 
   try {
-    const res = await fetch(`${baseUrl}${endpoint}`, {
+    const res = await fetchImpl(`${cleanBase}${endpoint}`, {
       method: "GET",
       headers,
+      redirect: "error",
       signal: AbortSignal.timeout(5000),
     });
-    const text = await res.text();
+    const bodyResult = await readBoundedResponseText(res, MAX_RESPONSE_BYTES);
     const ms = Date.now() - started;
+    if (!bodyResult.ok) {
+      return {
+        endpoint,
+        ok: false,
+        status: res.status,
+        ms,
+        bytes: 0,
+        error: bodyResult.error,
+      };
+    }
+    const text = bodyResult.text;
     let json = null;
     try {
       json = text.trim() ? JSON.parse(text) : null;
@@ -217,7 +289,7 @@ async function probeEndpoint(baseUrl, token, endpoint) {
       ok: res.ok,
       status: res.status,
       ms,
-      bytes: Buffer.byteLength(text, "utf8"),
+      bytes: bodyResult.bytes,
       data: json,
       error: res.ok ? null : `HTTP ${res.status}`,
     };
@@ -260,7 +332,59 @@ function runCmd(bin, args) {
   };
 }
 
-function checkNoctaliaRuntime() {
+export function redactLogLine(line, activeToken = "") {
+  let out = String(line ?? "");
+  const tok = String(activeToken ?? "").trim();
+  if (tok) {
+    out = out.split(tok).join("[REDACTED]");
+  }
+  out = out.replace(/\bBearer\s+\S+/gi, "Bearer [REDACTED]");
+  out = out.replace(/\bBasic\s+\S+/gi, "Basic [REDACTED]");
+  out = out.replace(/\bX-API-Key\s*:\s*\S+/gi, "X-API-Key: [REDACTED]");
+  out = out.replace(/\bSet-Cookie\s*:\s*[^\r\n|]+/gi, "Set-Cookie: [REDACTED]");
+  out = out.replace(/\bCookie\s*:\s*[^\r\n|]+/gi, "Cookie: [REDACTED]");
+  out = out.replace(/([?&](?:token|api_?key)=)[^&\s#]+/gi, "$1[REDACTED]");
+  return out;
+}
+
+export function readRecentLogErrors(logPath, activeToken = "") {
+  const recentErrors = [];
+  let fd = null;
+  try {
+    fd = fs.openSync(logPath, "r");
+    const stat = fs.fstatSync(fd);
+    const size = stat.size;
+    if (size <= 0) return recentErrors;
+    const readBytes = Math.min(size, MAX_LOG_READ_BYTES);
+    const start = size - readBytes;
+    const buf = Buffer.allocUnsafe(readBytes);
+    const actual = fs.readSync(fd, buf, 0, readBytes, start);
+    let rawLog = buf.subarray(0, actual).toString("utf8");
+    if (start > 0) {
+      const firstNl = rawLog.indexOf("\n");
+      rawLog = firstNl === -1 ? "" : rawLog.slice(firstNl + 1);
+    }
+    const lines = rawLog.split(/\r?\n/).slice(-300);
+    for (const line of lines) {
+      if (line.includes("superproductivity") && /\[ERR\]|\[WRN\]|exceeded its CPU budget/i.test(line)) {
+        recentErrors.push(redactLogLine(line, activeToken));
+      }
+    }
+  } catch {
+    // Log file unavailable
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // Ignore close errors
+      }
+    }
+  }
+  return recentErrors.slice(-10);
+}
+
+function checkNoctaliaRuntime(activeToken = "") {
   const dataHome = (process.env.XDG_DATA_HOME || "").trim() || path.join(os.homedir(), ".local", "share");
   const linkPath = path.join(dataHome, "noctalia", "plugins", "superproductivity");
   let installTarget = null;
@@ -291,18 +415,7 @@ function checkNoctaliaRuntime() {
 
   const cacheHome = (process.env.XDG_CACHE_HOME || "").trim() || path.join(os.homedir(), ".cache");
   const logPath = path.join(cacheHome, "noctalia", "noctalia.log");
-  const recentErrors = [];
-  try {
-    const rawLog = fs.readFileSync(logPath, "utf8");
-    const lines = rawLog.split(/\r?\n/).slice(-300);
-    for (const line of lines) {
-      if (line.includes("superproductivity") && /\[ERR\]|\[WRN\]|exceeded its CPU budget/i.test(line)) {
-        recentErrors.push(line);
-      }
-    }
-  } catch {
-    // Log file unavailable
-  }
+  const recentErrors = readRecentLogErrors(logPath, activeToken);
 
   return {
     installPath: linkPath,
@@ -312,7 +425,7 @@ function checkNoctaliaRuntime() {
     noctaliaRunning: msgStatus.ok,
     pluginStatus: pluginLine,
     activeLayers: layers,
-    recentLogErrors: recentErrors.slice(-10),
+    recentLogErrors: recentErrors,
   };
 }
 
@@ -321,7 +434,12 @@ function toKb(bytes) {
 }
 
 async function main() {
-  const { apiUrl, asJson } = parseArgs(process.argv.slice(2));
+  const { apiUrl: rawApiUrl, asJson } = parseArgs(process.argv.slice(2));
+  const apiUrl = validateApiUrl(rawApiUrl);
+  if (!apiUrl) {
+    console.error("Invalid API URL: must be http:// or https:// without userinfo, query, fragment, or control characters");
+    process.exit(1);
+  }
   const endpoint = sanitizeEndpoint(apiUrl);
   const tok = resolveToken();
 
@@ -346,7 +464,7 @@ async function main() {
   const tagArr = tags.ok ? unwrapArray(tags.data, "tags") : [];
   const activeObj = current.ok ? unwrapObject(current.data) : null;
 
-  const noctalia = checkNoctaliaRuntime();
+  const noctalia = checkNoctaliaRuntime(tok.token);
 
   const report = {
     timestamp: new Date().toISOString(),
@@ -432,7 +550,12 @@ async function main() {
   }
 }
 
-main().catch((err) => {
-  console.error("Connector debug failed:", err instanceof Error ? err.message : String(err));
-  process.exit(1);
-});
+const isDirectRun =
+  process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+
+if (isDirectRun) {
+  main().catch((err) => {
+    console.error("Connector debug failed:", err instanceof Error ? err.message : String(err));
+    process.exit(1);
+  });
+}

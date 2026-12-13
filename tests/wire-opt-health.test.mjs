@@ -38,7 +38,8 @@ test("Wire Opt (Track A): initial startup probes /health once; steady-state conn
     update()
     update()
     assert(counts.health == 1, "steady-state connected polls must skip /health, got " .. tostring(counts.health))
-    assert(counts.tasks == 4 and counts.current == 4 and counts.tags == 4, "steady-state polls must still fetch tasks/current/tags")
+    assert(counts.tasks == 4 and counts.current == 4, "steady-state polls must still fetch tasks/current")
+    assert(counts.tags == 1, "steady-state polls within 60s TTL must reuse cached /tags")
 
     -- test_connection probe must still call /health
     noctalia.state.set("panel_cmd_json", noctalia.json.encode({ sender = "panel", seq = 1, action = "test_connection" }))
@@ -131,10 +132,10 @@ test("Wire Opt (Track A): going offline while connected skips /current and /tags
     assert(#snapRecovered.errorLog == 1, "recovery must prune all transient offline errors while preserving quick_add 400, got " .. tostring(#snapRecovered.errorLog))
     assert(snapRecovered.errorLog[1].source == "quick_add" and snapRecovered.errorLog[1].status == 400, "preserved error must be quick_add 400")
 
-    -- Steady-state poll after recovery skips /health again
+    -- Steady-state poll after recovery skips /health (and /tags within 60s TTL)
     resetLog()
     update()
-    assert(#log == 3, "post-recovery steady-state poll must make 3 calls (no /health), got " .. tostring(#log))
+    assert(#log == 2, "post-recovery steady-state poll must make 2 calls (/tasks + /current), got " .. tostring(#log))
     for _, entry in ipairs(log) do
       assert(entry:find("/health", 1, true) == nil, "post-recovery poll must skip /health, got " .. entry)
     end

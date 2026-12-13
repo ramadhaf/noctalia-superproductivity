@@ -154,8 +154,8 @@ test("Track C (Service External Completion): disappearing open task triggers imm
     _G._test_host.nowMs = baseMs + 5000
     update()
 
-    -- Must have requested OPEN -> immediately FULL -> CURRENT -> TAGS in the same poll
-    assert(table.concat(pollTrace, ",") == "OPEN,FULL,CURRENT,TAGS", "unexpected poll trace: " .. table.concat(pollTrace, ","))
+    -- Must have requested OPEN -> immediately FULL -> CURRENT in the same poll (/tags cached within 60s)
+    assert(table.concat(pollTrace, ",") == "OPEN,FULL,CURRENT", "unexpected poll trace: " .. table.concat(pollTrace, ","))
 
     local snap = noctalia.json.decode(noctalia.state.get("snapshot_json"))
     assert(#snap.today.queued == 1 and snap.today.queued[1].id == "t2", "t2 should remain queued")
@@ -166,7 +166,7 @@ test("Track C (Service External Completion): disappearing open task triggers imm
     pollTrace = {}
     _G._test_host.nowMs = baseMs + 10000
     update()
-    assert(table.concat(pollTrace, ",") == "OPEN,CURRENT,TAGS", "subsequent poll should be OPEN only: " .. table.concat(pollTrace, ","))
+    assert(table.concat(pollTrace, ",") == "OPEN,CURRENT", "subsequent poll should be OPEN only: " .. table.concat(pollTrace, ","))
     print("OK")
   `);
   assert.equal(out, "OK");
@@ -316,10 +316,10 @@ test("Track C (Service Offline & Config Reset): offline->reconnect and onConfigC
     local taskUrls = {}
 
     _G._test_host.httpHandler = function(req)
+      if not online then
+        return { ok = false, status = 0, body = "" }
+      end
       if req.url:find("/health$") then
-        if not online then
-          return { ok = false, status = 0, body = "" }
-        end
         return { ok = true, status = 200, body = '{"ok":true}' }
       elseif req.url:find("/tasks%?includeDone=true$") then
         table.insert(taskUrls, "FULL")

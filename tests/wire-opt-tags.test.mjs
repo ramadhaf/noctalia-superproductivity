@@ -69,9 +69,9 @@ test("Tags TTL Cache (Service): first poll fetches /tags, steady-state polls wit
     _test_host.nowMs = baseMs + 10000
     update()
     assert(tagFetchCount == 1, "expected /tags skipped at +10s, got count " .. tostring(tagFetchCount))
-    assert(#pollOrder == 3, "expected exactly 3 HTTP calls when /tags skipped, got " .. tostring(#pollOrder))
-    assert(pollOrder[1] == "health" and pollOrder[2] == "tasks" and pollOrder[3] == "current",
-      "expected health -> tasks -> current order when /tags skipped")
+    assert(#pollOrder == 2, "expected exactly 2 HTTP calls when /health and /tags skipped, got " .. tostring(#pollOrder))
+    assert(pollOrder[1] == "tasks" and pollOrder[2] == "current",
+      "expected tasks -> current order when /health and /tags skipped")
 
     -- Change task title so snapshot republishes while /tags is skipped, confirming publishSnapshot runs in /current callback
     _test_host.nowMs = baseMs + 59999
@@ -217,10 +217,10 @@ test("Tags TTL Cache (Service): offline -> reconnect and onConfigChanged reset T
     local tagsBody = noctalia.json.encode({ { id = "t-1", title = "BeforeOffline" } })
 
     _test_host.httpHandler = function(req)
+      if not healthy then
+        return { ok = false, status = 0, error = "connection refused" }
+      end
       if req.url:find("/health", 1, true) then
-        if not healthy then
-          return { ok = false, status = 0, error = "connection refused" }
-        end
         return { ok = true, status = 200, body = '{"ok":true}' }
       elseif req.url:find("/tasks", 1, true) then
         return { ok = true, status = 200, body = "[]" }

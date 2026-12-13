@@ -584,7 +584,8 @@ local function handleAuthFailureIfNeeded(err)
 	return false
 end
 
-pollAll = function(force)
+pollAll = function(force, opts)
+	local pollOpts = type(opts) == "table" and opts or nil
 	local pollStartedMs = getNowMs()
 	if state.pollInFlight then
 		local elapsedMs = pollStartedMs - (state.pollStartedMs or 0)
@@ -670,7 +671,11 @@ pollAll = function(force)
 			end
 		end
 
-		local shouldFetchTags = (force == true)
+		local forceFetchTags = (force == true)
+		if pollOpts and pollOpts.fetchTags ~= nil then
+			forceFetchTags = (pollOpts.fetchTags == true)
+		end
+		local shouldFetchTags = forceFetchTags
 			or (state.tagsFetchedAtMs == 0)
 			or ((pollStartedMs - state.tagsFetchedAtMs) >= TAGS_REFRESH_INTERVAL_MS)
 
@@ -709,7 +714,11 @@ pollAll = function(force)
 		end
 
 		local todayStr = TimeUtil.getTodayDateString()
-		local needFullTasks = (force == true)
+		local forceFullTasks = (force == true)
+		if pollOpts and pollOpts.fullTasks ~= nil then
+			forceFullTasks = (pollOpts.fullTasks == true)
+		end
+		local needFullTasks = forceFullTasks
 			or (state.fullTasksFetchedAtMs == 0)
 			or (todayStr ~= state.lastFullSyncDate)
 			or ((pollStartedMs - state.fullTasksFetchedAtMs) >= FULL_TASKS_REFRESH_INTERVAL_MS)
@@ -955,7 +964,10 @@ local function handleCommand(cmd, defaultSender)
 		if isQuickAdd == true then
 			state.quickAddSuccessSeq = state.quickAddSuccessSeq + 1
 		end
-		pollAll(true)
+		-- Targeted post-mutation sync: start/stop/defer/quick_add do not alter completed tasks or tags;
+		-- set_done/delete refresh completed tasks while still honoring the /tags TTL cache.
+		local affectsDone = (actionName == "set_done" or actionName == "delete")
+		pollAll(true, { fullTasks = affectsDone, fetchTags = false })
 	end
 
 	local function onMutationDone(err)
